@@ -322,13 +322,26 @@ def check_envelope(art: Path, sidecar_wf: str = "", sidecar_note: str = "") -> t
             continue
         if "agent_id" not in obj:
             continue
+        # R4.24（盲检 B🔴4，族②）：原 `obj[k] in ("", None)` 对 0/[]/{}/False
+        # 均判「字段存在」（它们不等于 ""/None），而 phase/confidence 之外
+        # 的 4 字段无类型校验 → agent_id=0 / task_id=[] 被判信封完整，
+        # 产出无身份/摘要仍 G1 PASS。根因：存在性用值相等枚举（自报式），
+        # 而非类型契约。六必填字段类型收敛为单一事实源：字符串字段须非空
+        # 字符串，status 字符串枚举；任一漂移即 FAIL。
+        _STR_FIELDS = ("agent_id", "task_id", "deliverable_summary")
         missing = [k for k in REQUIRED_ENV if k not in obj or obj[k] in ("", None)]
+        type_bad = [k for k in _STR_FIELDS
+                    if k in obj and (not isinstance(obj[k], str) or not obj[k].strip())]
+        if "status" in obj and not isinstance(obj["status"], str):
+            type_bad.append("status")
         actual = sorted(obj.keys())
         # T-B2 对照行：期望 vs 实际（哪怕全过也输出，审计可 grep）
         cmp_txt = (f"字段对照 期望{sorted(REQUIRED_ENV)} vs 实际{actual}"
                    f"{' 缺' + str(missing) if missing else ' 无缺'}")
         if missing:
             return False, cmp_txt
+        if type_bad:
+            return False, f"信封字段类型漂移（须非空字符串）: {type_bad} | {cmp_txt}"
         if str(obj.get("status", "")).lower() not in VALID_STATUS:
             return False, f"status 非法: {obj.get('status')} | {cmp_txt}"
         # T-B2 类型校验：phase 须为 int；confidence 须为 0-100 数值
@@ -830,10 +843,19 @@ def main() -> int:
                             ts_touched = True  # 未来核验时刻不可信（留 60s 容差）
                         else:
                             drift = oc_mtime - ts_epoch
-                            # 存量 fixture 用固定旧 ts（2026-11-09），差十几天，
-                            # 属合成数据，不参与 touch 判定（否则误伤 G4 存量用例）。
+                            # R4.24（盲检 B🔴5，族②）：远期过去 ts（drift≥2天）
+                            # 此前被整段跳过互证，配合空 artifact_mtimes（零指纹）
+                            # 与 artifact mtime 早于 oc → 核验后篡改完全不可见。
+                            # 根因：ts 是内容锚，但其自洽性只靠 mtime 这单一可变
+                            # 锚；远期 ts 与合法合成 fixture 同构，无法靠时间区分。
+                            # 根治：ts 落窗口外时要求**外部指纹锚**——真实产物
+                            # （verify_member_output）必写非空 artifact_mtimes；
+                            # 空映射 + 窗口外 ts = 零证据的可疑核验，fail-closed。
                             if 0 <= drift < 172800:
                                 ts_touched = drift > 2.0
+                            elif drift >= 172800 and not mtimes:
+                                # 远期过去 ts + 零指纹 = 不可信（无证据证明核验真实发生）
+                                ts_touched = True
                     except (ValueError, TypeError, OverflowError):
                         ts_touched = True   # ts 不可解析即不可信
             if ts_touched:

@@ -108,7 +108,18 @@ if p.is_file():
         sys.exit(3)
     for line in txt.splitlines():
         try: ev = json.loads(line)
-        except Exception: continue
+        except Exception:
+            # R4.24（盲检 A🔴1，族②）：畸形 JSON 行（语法非法）被静默丢弃，
+            # 但文本层含 task_id 信号（如 `{"task_id": "T-REAL", ...` 缺右括号）
+            # → ids 空 → 下方误判「无巡检对象」EXIT=0，跨会话巡检整体失效。
+            # 根因：判据只看「能否 json.loads 出合法对象」（自报式），而非
+            # 「原文是否含巡检意图」（外部锚）。文本信号存在却解析失败 =
+            # 不可信 manifest，fail-closed EXIT=3（同 R4.3/R4.10 口径）。
+            if re.search(r"[\x22\x27]task_id[\x22\x27]\s*:", line):
+                print("[cron_watch] manifest 含 task_id 信号但 JSON 语法非法"
+                      f"（行: {line[:80]!r}）——拒绝静默跳过巡检", file=sys.stderr)
+                sys.exit(3)
+            continue
         t = ev.get("task_id") if isinstance(ev, dict) else None
         if isinstance(t, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", t) and t not in ids:
             ids.append(t)
@@ -141,9 +152,18 @@ fi
 if [ -z "$TASKS" ]; then
   # R4.10（盲检 A🟠7）：manifest 含 task_id 字段却全被白名单过滤 = 监控静默失效，
   # 不得以「无任务」跳过；显式 EXIT=3 让失效可见。
-  if python3 -c 'import json,sys
+  if python3 -c 'import json,re,sys
+raw=open(sys.argv[1],encoding="utf-8-sig").read()
+# R4.24（盲检 A🔴1）：语法非法但含 task_id 信号的行也须 fail-closed，
+# 与汇总段同一「文本层外部锚」判据，禁止 json.loads 失败即静默跳过。
+def _valid(ln):
+    try: json.loads(ln); return True
+    except Exception: return False
+if any(re.search(r"[\x22\x27]task_id[\x22\x27]\s*:", ln) and not _valid(ln)
+       for ln in raw.splitlines()):
+    raise SystemExit(0)
 rows=[]
-for line in open(sys.argv[1],encoding="utf-8-sig"):
+for line in raw.splitlines():
     line=line.strip()
     if not line: continue
     try: d=json.loads(line)

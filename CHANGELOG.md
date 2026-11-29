@@ -4,6 +4,22 @@ All notable changes to **viral-evo-lab** are documented here. Format follows [Ke
 
 > **2026-11-07 补记说明**：v1.1.1~v1.5.0 区间曾长期缺条目（版本记录断层，已按治理约束⑤索引同步修复）。以下补记条目均从 git tag 链与提交信息反推，逐条附 commit hash 溯源；措辞可能较当时实况简略，以 git 历史为准。
 
+## [1.5.41] - 2026-11-29（R4.24 v1.5.40 双路盲检 7 条同族 fail-open 修复 · 冻结判据改「无新根因族」后首版）
+
+> **治理背景**：v1.5.29~v1.5.39 连续 11 轮「零🔴」判据 100% 命中、从未冻结。2026-11-29 管家节点裁决方案 A：冻结判据改为「连续两轮无**新根因族**🔴」，根因族按修复策略归类（见 R4_SUMMARY §6）。本版是判据变更后首个修复版。
+
+- **族① 形态/编码识别不全（2 条）**：
+  - A-2 `check_scope` CJK 前邻 + U+3002 句号型分隔点漏投影 → 事故 backup 命名隐身 clean/0。修：字母侧投影后顾从 `[A-Za-z0-9]` 扩至 CJK 常用区+扩展 A（单一事实源 `CJK_KEEP_RANGES`）；`file。pre-backup` 与 `告。pre-backup` 同口径命中。
+  - B-1 `_text_guard` CJK 白名单含扩展区 B（0x20000+）→ U+20000 生僻字插进「轮次耗尽」隔断撞限词 READY/0。修：抽 `is_kept_cjk` 单一事实源（仅常用区 4E00–9FFF + 扩展 A 3400–4DBF），兼容区/扩展区 B+ 一并排除；`normalize_for_matching` / `normalize_for_cjk_keyword` 共用。
+- **族② 信任边界错误（3 条）**：
+  - A-1 `cron_watch.sh` 畸形 JSON 行（语法非法、文本含 task_id）被 `except: continue` 静默丢弃 → 误判「无巡检对象」EXIT=0。修：汇总段与兜底段双处加文本层外部锚正则 `(["']task_id["']\s*:)`，解析失败但信号存在即 fail-closed EXIT=3；合法空 manifest 仍 EXIT=0。
+  - B-4 `check_gates` G1 六必填字段仅 phase/confidence 有类型校验，`agent_id=0`/`task_id=[]` 被 `in ("", None)` 判存在 → 空壳信封 G1 PASS。修：字符串字段（agent_id/task_id/deliverable_summary/status）须非空字符串，漂移即 FAIL。
+  - B-5 `check_gates` G4 远期过去 ts（drift≥2天）+ 空 artifact_mtimes + artifact mtime 早于 oc → 核验后篡改完全不可见 EXIT=0（R4.22 披露残留，本版根治）。修：ts 落互证窗口外时要求外部指纹锚——真实产物（verify_member_output）必写非空 artifact_mtimes，空映射 + 窗口外 ts 判不可信 fail-closed；同步把 2 处固定 ts 存量 fixture 补真实 mtime 指纹（合法数据真实化）。
+- **族③ 实现口径漂移（2 条）**：
+  - B-2 `check_scope` 数字间 ASCII 分隔符（`'` U+2019 / prime / `-` / `:` / `_`）不在投影集 → `20'58%` / `PP 41-034380` 黑名单字面量永假 clean/0。修：数字间双投影（`.` 小数点型 + 剥离分组型），仅数字两侧生效、不进字母侧 `_DOT_SEPS` 以免误伤 `\.pre-` 字面量。
+  - B-3 `check_decision_records` 形态锚只认 `default=` 字面等号 → `**{"default": True}` / `**kw` 解包绕过 → OK/0。修：`_default_in_args` 遇到 `**` 解包即 fail-closed（正确形态根本不需要 kwargs 解包）。
+- **验证**：主代理逐条独立复现 7/7 坐实（每条附正字对照，零证伪）；两路盲检均判零新根因族；回归断言复用既有 `test_gate_fuzz` 零新增函数、机器锚 61/61 不变；pytest 19/19、manifest 80 文件、compileall 全绿；版本化 v1.5.41。
+
 ## [1.5.40] - 2026-11-28（R4.23 v1.5.39 双路盲检回补 · 5 组坐实 fail-open 根因级修复）
 
 v1.5.39 两路独立盲检（A 通用 4🔴+3🟠 / B 对抗红队 3🔴+4🟠，去重 5 组）报告正文均送达。主代理逐条自建 fixture + 真实 CLI 独立复现，**5/5 全部坐实零证伪**。本轮系统性根因：R4.22 修复的**邻界遗漏**——时间证据链只修基准字段未修复核字段、守卫正则与提取正则词边界口径漂移、真值别名值解析仍是字面枚举、双实现各取一次 JSON、兼容区剥离放在 NFKC 之后成死代码。

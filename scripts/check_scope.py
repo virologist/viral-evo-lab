@@ -18,15 +18,32 @@ from pathlib import Path
 
 # R4.2/R4.3：复用单一事实源的不可见字符检测（Cc/Cf/U+FFFD），避免内联判定与守卫漂移
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _text_guard import has_forbidden, _EQUIV_TRANS  # noqa: E402
+from _text_guard import has_forbidden, _EQUIV_TRANS, CJK_KEEP_RANGES  # noqa: E402
+
+# R4.24（盲检 A🔴2，族①）：字母侧投影的后顾此前仅 `[A-Za-z0-9]`，
+# `告。pre-backup-2024`（U+3002 前邻为 CJK）无法投影为 `.`，事故 backup
+# 命名隐身 → clean/0。CJK 表意文字同样可合法充当命名/句读前邻，纳入后顾。
+# 单一事实源：字符类由 CJK_KEEP_RANGES 生成，与 _text_guard 白名单同步。
+_CJK_CLASS = "".join(
+    chr(lo) + "-" + chr(hi) for lo, hi in CJK_KEEP_RANGES)
+_LETTER_SIDE_CLASS = "[A-Za-z0-9" + _CJK_CLASS + "]"
 
 # R4.21（盲检 B🔴6）：紧凑投影的分隔符字符集此前硬编码 `。．｡` / `,，`，
 # 漏掉 _text_guard._EQUIV_TRANS 中的多语小数点（U+066B/00B7/30FB/FF61/
 # 2022/06D4/0387/2027/FF0E）与阿拉伯千分位（U+066C）。根因修：从单一事实源
 # _EQUIV_TRANS **反向提取**所有映射为 '.' 或 ',' 的源字符，投影集自动随
 # 单一事实源扩展，不再枚举（枚举补不完）。
+# R4.24（盲检 B🔴2，族③）：ASCII 数字间分隔符（' ′ ’ - : _）此前不在
+# 投影集，`20'58%` / `PP 41-034380` 经 normalize_for_matching 剥除分隔符后
+# 黑名单字面量（`20\.58%` / `PP\s*41034380`）永假 → clean/0。与多语小数点
+# 同口径：双投影策略——同一分隔符既投影为 `.`（小数点型）又剥离（分组型），
+# 两种语境都覆盖（R4.21 既有策略）。
+_ASCII_NUM_SEPS = "'’′-:_"  # ASCII 单引号 + U+2019 右单引号 + prime + 连字符 + 冒号 + 下划线
 _DOT_SEPS = "".join(sorted(
     chr(k) for k, v in _EQUIV_TRANS.items() if v == ".")) + "。．｡."
+# 注意：ASCII 分隔符**不能**进 _DOT_SEPS——那会让字母侧投影把 `pre-backup`
+# 的 `-` 也投影成 `.`，破坏 `\.pre-` 黑名单字面量。只在下方「数字间」窄
+# 投影中单独处理（两侧均须为数字）。
 # ASCII 逗号是千分位投影的目标字符本身（_EQUIV_TRANS 的值而非键），须显式纳入。
 _COMMA_SEPS = "".join(sorted(
     chr(k) for k, v in _EQUIV_TRANS.items() if v == ",")) + "，,"
@@ -129,10 +146,15 @@ def check_file(p: Path) -> list:
     # 黑名单字面量永假。根因修：投影本身按「分隔点 + 两侧空白」语义匹配，
     # 并纳入全角逗号 U+FF0C；仍只作用于数字/字母之间，不动句尾标点。
     compact_src = re.sub(r"(?<=\d)\s*" + _DOT_CLASS + r"\s*(?=\d)", ".", text)
+    # R4.24（盲检 B🔴2）：数字间 ASCII 分隔符投影为 `.`（小数点型），只匹配
+    # 两侧均为数字——不进 _DOT_SEPS 以免误伤字母侧的 `pre-backup`。
+    _ASCII_NUM_CLASS = "[" + re.escape(_ASCII_NUM_SEPS) + "]"
+    compact_src = re.sub(r"(?<=\d)\s*" + _ASCII_NUM_CLASS + r"\s*(?=\d)",
+                         ".", compact_src)
     # `.pre-backup-...` 黑名单前置可为字母（`file。pre-...`），句号同样
     # 充当分隔点；字母侧同样归一。
-    compact_src = re.sub(r"(?<=[A-Za-z0-9])\s*" + _DOT_CLASS + r"\s*(?=[A-Za-z0-9])",
-                         ".", compact_src)
+    compact_src = re.sub(r"(?<=" + _LETTER_SIDE_CLASS + r")\s*" + _DOT_CLASS +
+                         r"\s*(?=[A-Za-z0-9])", ".", compact_src)
     compact_src = re.sub(r"(?<=\d)\s*" + _COMMA_CLASS + r"\s*(?=\d)", "", compact_src)
     seen_pats = {h[1] for h in hits}
     if compact_src != text:
@@ -148,7 +170,12 @@ def check_file(p: Path) -> list:
     # 黑名单字面量仍失配。根因修：再做一次「数字间任何分隔符一律剥离」的
     # 紧凑投影（千分位语义），两种投影都扫——点型保小数点、剥离型保分组，
     # 覆盖同一字符的两种语境，不误伤合法文本（只匹配数字间的分隔符）。
-    all_seps = "[" + re.escape(_DOT_SEPS + _COMMA_SEPS) + "]"
+    # R4.24（盲检 B🔴2，族③）：数字间 ASCII 合法分隔符（' ′ ’ - : _）此前
+    # 不在投影集，`20'58%` / `PP 41-034380` 经 normalize_for_matching 剥离
+    # 分隔符后黑名单字面量（`20\.58%` / `PP\s*41034380`）永假 → clean/0。
+    # 与多语小数点投影同口径：数字间任意分隔符一律有两种语境（小数点型 /
+    # 分组型），ASCII 标点纳入剥离集，只匹配数字间、不误伤合法文本。
+    all_seps = "[" + re.escape(_DOT_SEPS + _COMMA_SEPS + _ASCII_NUM_SEPS) + "]"
     stripped = re.sub(r"(?<=\d)\s*" + all_seps + r"\s*(?=\d)", "", text)
     if stripped != text:
         strip_norm = normalize_for_matching(stripped)

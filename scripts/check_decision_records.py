@@ -116,6 +116,13 @@ _SET_DEFAULT_RT = re.compile(r"\bset_defaults\s*\(", re.I)
 
 def _default_in_args(args_text: str) -> bool:
     """参数列表文本内是否有 default=（或 require_tag=）语义真值。"""
+    # R4.24（盲检 B🔴3，族③）：形态锚入口此前只认 `default=` 字面等号，
+    # `**{"default": True}`（冒号键）/ `**kw`（变量解包）均不命中 → OK/0。
+    # 根因：`--require-tag` 的正确形态根本不需要 kwargs 解包——一旦出现
+    # `**`，静态无法证明解包内不含真值 default，保守判违规（fail-closed）。
+    # 与值解析的 `ast.literal_eval` 是同一「无法静态求值即判真」纪律。
+    if re.search(r"\*\*", args_text):
+        return True
     for m in _DEFAULT_ASSIGN.finditer(args_text):
         # 从 '=' 后取到顶层逗号/右括号（括号内嵌套由扫描处理）
         start = m.end()

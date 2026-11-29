@@ -474,6 +474,78 @@ def test_gate_fuzz() -> None:
                    "--out", str(d / "spawn2.md")) == 4, \
             "R4.23 A-4 围栏 JSON 类型预检漂移须 EXIT=4"
 
+        # ===== R4.24（v1.5.40 盲检 7 条同族 fail-open 回归）=====
+        # A-1 cron 畸形 JSON 藏 task_id → 空壳跳过（族②）须 EXIT=3
+        cw = d / "r424_cw"; (cw / "run").mkdir(parents=True); (cw / "state").mkdir()
+        (cw / "run" / "spawn_manifest.jsonl").write_text(
+            '{"task_id": "T-REAL", "member": "x" BROKEN\n', encoding="utf-8")
+        import subprocess as _sp
+        assert _sp.run(["bash", str(PKG / "scripts" / "cron_watch.sh"),
+                        "--run-dir", str(cw / "run"), "--state-dir", str(cw / "state")],
+                       capture_output=True, text=True, timeout=30).returncode == 3, \
+            "R4.24 A-1 畸形 manifest 藏 task_id 须 EXIT=3"
+        # A-2 check_scope CJK 前邻 + U+3002 句号投影（族①）须 EXIT=3
+        a2f = d / "r424_a2.md"
+        a2f.write_text("备份是报告\u3002pre-backup-2024一份\n", encoding="utf-8")
+        assert _rc("check_scope.py", str(a2f)) == 3, \
+            "R4.24 A-2 CJK 前邻句号投影须 EXIT=3"
+        # B-1 CJK 扩展区 U+20000 隔断撞限词（族①）须 EXIT=5
+        b1run = d / "r424_b1"; b1run.mkdir()
+        (b1run / "T-X__alice.md").write_text(
+            "# 产出\n轮\U00020000次耗尽（部分产出）\n", encoding="utf-8")
+        assert _rc("poll_run_dir.py", str(b1run), "T-X", "--expected", "alice") == 5, \
+            "R4.24 B-1 CJK 扩展区隔断撞限词须 EXIT=5"
+        # B-2 check_scope 数字间 ASCII 分隔符（族③）须 EXIT=3
+        b2f = d / "r424_b2.md"
+        b2f.write_text("错误值 20'58% 出现\n", encoding="utf-8")
+        assert _rc("check_scope.py", str(b2f)) == 3, \
+            "R4.24 B-2 数字间 ASCII 分隔符须 EXIT=3"
+        # B-3 **{"default": True} 字典解包形态锚（族③）须 EXIT=5
+        b3 = d / "r424_b3"; (b3 / "scripts").mkdir(parents=True); (b3 / "docs").mkdir(); (b3 / "tests").mkdir()
+        for n in ("check_gates.py", "verify_numbers.py", "verify_member_output.py",
+                  "verify_evidence_check.py", "reconcile_decisions.py", "check_baseline_anchors.py"):
+            src = (PKG / "scripts" / n).read_text(encoding="utf-8")
+            if n == "check_gates.py":
+                src = src.replace('action="store_true",\n                    help="严审模式',
+                                  'action="store_true", **{"default": True},\n                    help="严审模式', 1)
+            (b3 / "scripts" / n).write_text(src, encoding="utf-8")
+        (b3 / "docs" / "decision_records.json").write_bytes(
+            (PKG / "docs" / "decision_records.json").read_bytes())
+        (b3 / "tests" / "anchors.py").write_text(
+            "# " + "\n# ".join(("test_require_tag_gate", "test_g6_evidence_gate",
+                               "test_anchor_refresh_guard", "test_reconcile_decisions",
+                               "require_tag 闸三点接线存活")), encoding="utf-8")
+        assert _rc("check_decision_records.py", "--pkg-root", str(b3), "--json") == 5, \
+            "R4.24 B-3 **{default:True} 字典解包须 EXIT=5"
+        # B-4 G1 信封字段类型漂移 agent_id=0（族②）须 EXIT=5
+        b4 = d / "r424_b4"; b4.mkdir()
+        (b4 / "src").mkdir()
+        (b4 / "T-X__alice.md").write_text(
+            json.dumps(dict(BASE_ENV, agent_id=0)) + "\n通用分析\n", encoding="utf-8")
+        (b4 / "T-X__checklist.json").write_text(
+            json.dumps(PASS_CHECKLIST, ensure_ascii=False) + "\n", encoding="utf-8")
+        (b4 / "T-X__output-check.json").write_text(json.dumps({
+            "ts": "2026-11-09T00:00:00", "task_id": TASK_ID,
+            "checked_artifacts": [], "artifact_mtimes": {},
+            "unverified": [], "verdict": "PASS", "gate_mode": "pass"},
+            ensure_ascii=False) + "\n", encoding="utf-8")
+        assert _rc("check_gates.py", str(b4), "T-X", "--sources", str(b4 / "src")) == 5, \
+            "R4.24 B-4 G1 字段类型漂移须 EXIT=5"
+        # B-5 G4 远期 ts + 空 mtimes（族②，R4.22 披露残留根治）须 EXIT=5
+        b5 = d / "r424_b5"; b5.mkdir(); (b5 / "src").mkdir()
+        (b5 / "T-X__alice.md").write_text(
+            json.dumps(BASE_ENV) + "\n通用分析\n<!-- 核验后追加 -->\n", encoding="utf-8")
+        (b5 / "T-X__checklist.json").write_text(
+            json.dumps(PASS_CHECKLIST, ensure_ascii=False) + "\n", encoding="utf-8")
+        from datetime import datetime as _dt, timedelta as _td
+        far_ts = (_dt.now() - _td(days=10)).isoformat(timespec="seconds")
+        (b5 / "T-X__output-check.json").write_text(json.dumps({
+            "ts": far_ts, "task_id": TASK_ID, "checked_artifacts": [],
+            "artifact_mtimes": {}, "unverified": [], "verdict": "PASS", "gate_mode": "warn"},
+            ensure_ascii=False) + "\n", encoding="utf-8")
+        assert _rc("check_gates.py", str(b5), "T-X", "--sources", str(b5 / "src")) == 5, \
+            "R4.24 B-5 远期 ts + 空 mtimes 须 EXIT=5"
+
 
 def test_g4_waiver_release() -> None:
     """L3（2026-11-09）：G4 阻断态的 waiver 放行五路径行为回归。
@@ -506,7 +578,7 @@ def test_g4_waiver_release() -> None:
             json.dumps(PASS_CHECKLIST, ensure_ascii=False) + "\n", encoding="utf-8")
         (run / f"{TASK_ID}__output-check.json").write_text(json.dumps({
             "ts": "2026-11-09T00:00:00", "task_id": TASK_ID,
-            "checked_artifacts": [art.name], "artifact_mtimes": {},
+            "checked_artifacts": [art.name], "artifact_mtimes": {art.name: int(art.stat().st_mtime)},
             "unverified": [{"member": "phylo-analyst", "kind": "n_eq", "value": "777"}],
             "verdict": "DEGRADE", "gate_mode": "block",
             "sources_used": [str(src)]}, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -1096,7 +1168,7 @@ def test_gate_mode_blocks() -> None:
         def g4_ok(gate_mode: str, verdict: str) -> bool:
             (run / f"{TASK_ID}__output-check.json").write_text(json.dumps({
                 "ts": "2026-11-09T00:00:00", "task_id": TASK_ID,
-                "checked_artifacts": [art.name], "artifact_mtimes": {},
+                "checked_artifacts": [art.name], "artifact_mtimes": {art.name: int(art.stat().st_mtime)},
                 "unverified": [], "verdict": verdict, "gate_mode": gate_mode,
                 "sources_used": [str(src)]}, ensure_ascii=False) + "\n", encoding="utf-8")
             subprocess.run(

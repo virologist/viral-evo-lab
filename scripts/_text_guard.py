@@ -186,6 +186,21 @@ def normalize_for_extraction(text: str) -> str:
         else ch for ch in nfkc)
 
 
+CJK_KEEP_RANGES = ((0x4E00, 0x9FFF), (0x3400, 0x4DBF))
+
+
+def is_kept_cjk(ch: str) -> bool:
+    """匹配用途下可保留的 CJK 汉字——仅常用区 + 扩展 A。
+
+    R4.24（盲检 B🔴1，族①）：扩展区 B/C/...（0x20000+）与兼容区一样
+    属隔断攻击面——撞限词/事故黑名单用字全在常用区（4E00–9FFF），
+    扩展区生僻字插进子串即失配 → READY/clean fail-open。统一单一事实源，
+    normalize_for_matching / normalize_for_cjk_keyword 共用。
+    """
+    o = ord(ch)
+    return any(lo <= o <= hi for lo, hi in CJK_KEEP_RANGES)
+
+
 def strip_cjk_compatibility(text: str) -> str:
     """R4.23（盲检 B🔴2）：在 NFKC **之前**剥除 CJK 兼容表意文字区。
 
@@ -225,15 +240,10 @@ def normalize_for_matching(text: str) -> str:
     # 注意：ASCII 空白(0x20)/换行也剥（撞限词/事故叙事不含空白；黑名单里的
     # \s* 本就容忍空白），全角空格经 NFKC 已是 0x20 同样剥除。
     def is_cjk(ch: str) -> bool:
-        o = ord(ch)
-        # R4.22（盲检 A🔴4，根因级）：CJK 兼容表意文字区（F900–FAFF）
-        # 不保留——兼容字 NFKC 后折叠成**另一个**统一汉字（如 U+F900→
-        # 「豈」U+8C48），插进「轮次耗尽」仍隔断关键词子串匹配 → READY
-        # fail-open。撞限词/事故叙事用字均为常用统一汉字，兼容区无合法
-        # 用途、纯属隔断攻击面，白名单中排除。扩展区 A/B（3400–4DBF、
-        # 20000–2FA1F）是真正的造字扩展，保留。
-        return (0x4E00 <= o <= 0x9FFF or 0x3400 <= o <= 0x4DBF
-                or 0x20000 <= o <= 0x2FA1F)
+        # R4.22：兼容区（F900–FAFF / 2F800–2FA1F）折叠成另一汉字隔断 → 排除。
+        # R4.24（盲检 B🔴1）：扩展区 B+（0x20000+）同样隔断撞限词/黑名单，
+        # 且用字全在常用区 → 一并排除；单一事实源 is_kept_cjk（常用区+扩展A）。
+        return is_kept_cjk(ch)
 
     def keep(ch: str) -> bool:
         o = ord(ch)
@@ -276,9 +286,9 @@ def normalize_for_cjk_keyword(text: str) -> str:
     # 事后投影无法区分，兼容字便作为隔断字符混进「轮次耗尽」使子串失配 →
     # READY/0 fail-open。撞限词用字均为常用统一汉字，兼容区无合法用途。
     base = normalize_for_extraction(strip_cjk_compatibility(text))
-    return "".join(ch for ch in base
-                   if (0x4E00 <= ord(ch) <= 0x9FFF or 0x3400 <= ord(ch) <= 0x4DBF
-                       or 0x20000 <= ord(ch) <= 0x2FA1F))
+    # R4.24：扩展区 B+（0x20000+）隔断攻击面一并排除（同 is_kept_cjk
+    # 单一事实源），仅保留常用区+扩展 A。
+    return "".join(ch for ch in base if is_kept_cjk(ch))
 
 
 def has_forbidden(text: str) -> bool:
