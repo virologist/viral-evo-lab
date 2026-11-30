@@ -186,16 +186,25 @@ def normalize_for_extraction(text: str) -> str:
         else ch for ch in nfkc)
 
 
-CJK_KEEP_RANGES = ((0x4E00, 0x9FFF), (0x3400, 0x4DBF))
+# R4.25（盲检 A🔴2/B🔴1，族①根治）：R4.24 的「常用区+扩展A」仍留邻界——
+# U+3400（扩展A）插进「轮次耗尽」/「位置映射错」同样隔断子串 → READY/clean。
+# 根治（无界语义判据的贯彻）：匹配用途的黑名单/撞限词用字**全部在常用区**
+# （4E00–9FFF），扩展区（A/B/C/…）与兼容区一样在匹配域内**无合法用途**、
+# 纯属隔断攻击面——白名单一步收窄到常用区，不再逐区枚举排除（枚举补不完）。
+# 仓内全文扫描确认零扩展区合法使用（2026-11-29 R4.25 施工时点）。
+CJK_KEEP_RANGES = ((0x4E00, 0x9FFF),)
 
 
 def is_kept_cjk(ch: str) -> bool:
-    """匹配用途下可保留的 CJK 汉字——仅常用区 + 扩展 A。
+    """匹配用途下可保留的 CJK 汉字——仅常用区（4E00–9FFF）。
 
     R4.24（盲检 B🔴1，族①）：扩展区 B/C/...（0x20000+）与兼容区一样
     属隔断攻击面——撞限词/事故黑名单用字全在常用区（4E00–9FFF），
     扩展区生僻字插进子串即失配 → READY/clean fail-open。统一单一事实源，
     normalize_for_matching / normalize_for_cjk_keyword 共用。
+    R4.25（盲检 A🔴2/B🔴1，族①根治）：扩展A（3400–4DBF）同属隔断攻击面
+    （U+3400 插进「轮次耗尽」同样失配），白名单收窄到常用区——黑名单/
+    撞限词用字全在常用区，扩展区在匹配域内无合法用途，不再逐区枚举。
     """
     o = ord(ch)
     return any(lo <= o <= hi for lo, hi in CJK_KEEP_RANGES)

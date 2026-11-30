@@ -107,19 +107,23 @@ if p.is_file():
         print(f"[cron_watch] manifest 不可解码（{err}）——拒绝静默跳过巡检", file=sys.stderr)
         sys.exit(3)
     for line in txt.splitlines():
+        if not line.strip():
+            continue
         try: ev = json.loads(line)
         except Exception:
             # R4.24（盲检 A🔴1，族②）：畸形 JSON 行（语法非法）被静默丢弃，
             # 但文本层含 task_id 信号（如 `{"task_id": "T-REAL", ...` 缺右括号）
             # → ids 空 → 下方误判「无巡检对象」EXIT=0，跨会话巡检整体失效。
-            # 根因：判据只看「能否 json.loads 出合法对象」（自报式），而非
-            # 「原文是否含巡检意图」（外部锚）。文本信号存在却解析失败 =
-            # 不可信 manifest，fail-closed EXIT=3（同 R4.3/R4.10 口径）。
-            if re.search(r"[\x22\x27]task_id[\x22\x27]\s*:", line):
-                print("[cron_watch] manifest 含 task_id 信号但 JSON 语法非法"
-                      f"（行: {line[:80]!r}）——拒绝静默跳过巡检", file=sys.stderr)
-                sys.exit(3)
-            continue
+            # R4.25（盲检 A🔴4/B🔴2，族②根治）：R4.24 的文本锚
+            # `["']task_id["']\s*:` 仍是形态枚举——`{"task_id" "T-REAL"}`（无
+            # 冒号）/ `{"\u0074ask_id": ...}`（Unicode 转义键）/ `{task_id: ...}`
+            # （裸键）均不命中 → ids 空 → 误判「无巡检对象」EXIT=0。根治
+            # （fail-closed 总闸，族②）：manifest 中**任何非空行**无法解析为
+            # 合法 JSON 对象即不可信——巡检意图无从证明其不存在，一律
+            # EXIT=3，不依赖任何信号形态（task_id/冒号/引号/转义）。
+            print("[cron_watch] manifest 含语法非法行（巡检意图无法排除）"
+                  f"（行: {line[:80]!r}）——拒绝静默跳过巡检", file=sys.stderr)
+            sys.exit(3)
         t = ev.get("task_id") if isinstance(ev, dict) else None
         if isinstance(t, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", t) and t not in ids:
             ids.append(t)
@@ -152,16 +156,15 @@ fi
 if [ -z "$TASKS" ]; then
   # R4.10（盲检 A🟠7）：manifest 含 task_id 字段却全被白名单过滤 = 监控静默失效，
   # 不得以「无任务」跳过；显式 EXIT=3 让失效可见。
-  if python3 -c 'import json,re,sys
+  if python3 -c 'import json,sys
 raw=open(sys.argv[1],encoding="utf-8-sig").read()
-# R4.24（盲检 A🔴1）：语法非法但含 task_id 信号的行也须 fail-closed，
-# 与汇总段同一「文本层外部锚」判据，禁止 json.loads 失败即静默跳过。
-def _valid(ln):
-    try: json.loads(ln); return True
-    except Exception: return False
-if any(re.search(r"[\x22\x27]task_id[\x22\x27]\s*:", ln) and not _valid(ln)
-       for ln in raw.splitlines()):
-    raise SystemExit(0)
+# R4.25（盲检 A🔴4/B🔴2，族②根治）：与汇总段同一 fail-closed 总闸——
+# 任何非空行无法解析为合法 JSON 即不可信（巡检意图无法排除），EXIT=3。
+# 不再依赖 task_id 信号形态（冒号/引号/转义键枚举补不完）。
+for ln in raw.splitlines():
+    if not ln.strip(): continue
+    try: json.loads(ln)
+    except Exception: raise SystemExit(0)
 rows=[]
 for line in raw.splitlines():
     line=line.strip()

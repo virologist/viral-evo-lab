@@ -340,8 +340,19 @@ def prepare_numbers(text: str, min_digits: int = 2):
     # `(?<![A-Za-z])` 特意允许 CJK/数字紧邻（R4.5）——`样本n = 30′5` 的
     # 「本」与 n 同为 \w，\b 不成立使本守卫失配，但提取侧照样取 30 洗白。
     # 统一为与提取侧同一口径：仅禁 ASCII 字母紧邻，CJK 紧邻一律拦。
-    _COMPOUND = r"(?<![A-Za-z])[nNpP]\s*[=:]\s*\d+[′'~:\-]\d"
-    if re.search(_COMPOUND, text) or re.search(_COMPOUND, norm):
+    # R4.25（盲检 A🔴1，族③根治）：分隔符集 `[′'~:\-]` 是码点枚举——`30_5`
+    # 的 `_` 不在集内 → 提取侧取 30 洗白 PASS。根治（无界语义判据）：声明值
+    # 内「数字 + 任意单字符非数字非空白非小数点 + 数字」即复合 token。排除
+    # `.`/`,`（合法小数点/千分位，由既有 YEAR/VERSION 判据处理）。与
+    # _text_guard._SPLIT_NUM（`\d[^\d\s]+(?=\d)`）同口径，但保留 marker 前缀
+    # 窄窗口（避免误伤无声明的 10:30/1-2 合法写法）。
+    # **只在归一化后的 norm 上检测**（R4.25 回归实证）：上标 ²/圈号① 等 No
+    # 类字符 NFKC 折叠为数字（`8²8`→`828` 合法变体，走提取+池校验的精确
+    # 「未溯源」EXIT=5），幸存到 norm 的非数字才是真分隔符（`30_5` 的 `_`）
+    # → 复合 token fail-closed EXIT=3。原文不查——原文里数字变体尚未折叠，
+    # `8²8` 会被误判复合（R4.12 既有用例回归实证）。
+    _COMPOUND = r"(?<![A-Za-z])[nNpP]\s*[=:]\s*\d+[^\d\s.,]\d"
+    if re.search(_COMPOUND, norm):
         return False, [], "数字声明值被合法分隔符劈开为复合 token"
     # 归一化后再查一次劈开（全角→ASCII 后可能出现新的相邻数字-符号结构）
     if has_split_number(norm) or has_broken_key_pattern(norm):

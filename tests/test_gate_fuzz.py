@@ -199,6 +199,19 @@ def _write(path: Path, obj) -> None:
 
 
 # 合规 checklist（A-7 修复后 G5 要求 verdict=PASS；空壳 checklist 不再算留痕）
+def _near_iso() -> str:
+    """R4.25：G4 fixture 的核验时刻真实化——动态近期（now-1s）。
+
+    旧固定 ts=2026-11-09 与「真实产物 ts=now」形态漂移，使 R4.25 的
+    「窗口外 ts 一律 fail-closed」根治判据误伤存量用例。真实产物
+    （verify_member_output）落盘时 ts=now，fixture 与之对齐。取 now-1s
+    保证 drift=oc_mtime-ts_epoch≈1s ≤ 2.0 容差（fixture 写文件瞬间完成，
+    与真实产物同形态），不误触发 ts_touched。
+    """
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(timespec="seconds")
+
+
 PASS_CHECKLIST = {
     "ts": "2026-11-09T00:00:00",
     "task_id": TASK_ID,
@@ -525,7 +538,7 @@ def test_gate_fuzz() -> None:
         (b4 / "T-X__checklist.json").write_text(
             json.dumps(PASS_CHECKLIST, ensure_ascii=False) + "\n", encoding="utf-8")
         (b4 / "T-X__output-check.json").write_text(json.dumps({
-            "ts": "2026-11-09T00:00:00", "task_id": TASK_ID,
+            "ts": _near_iso(), "task_id": TASK_ID,
             "checked_artifacts": [], "artifact_mtimes": {},
             "unverified": [], "verdict": "PASS", "gate_mode": "pass"},
             ensure_ascii=False) + "\n", encoding="utf-8")
@@ -545,6 +558,114 @@ def test_gate_fuzz() -> None:
             ensure_ascii=False) + "\n", encoding="utf-8")
         assert _rc("check_gates.py", str(b5), "T-X", "--sources", str(b5 / "src")) == 5, \
             "R4.24 B-5 远期 ts + 空 mtimes 须 EXIT=5"
+
+        # ============ R4.25（族根治收口）：v1.5.41 盲检 8 条邻界遗漏 ============
+        # ①A🔴1 verify_numbers 复合 token 无界判据（norm 侧，30_5 的 _）
+        cmp1 = d / "r425_cmp1"; cmp1.mkdir(); (cmp1 / "src").mkdir()
+        (cmp1 / "src" / "truth.csv").write_text("30\n0.94\n58\n", encoding="utf-8")
+        (cmp1 / "a_us.md").write_text("样本量 n = 30_5 只\n", encoding="utf-8")
+        assert _rc("verify_numbers.py", str(cmp1 / "a_us.md"),
+                   "--sources", str(cmp1 / "src")) == 3, \
+            "R4.25 ①A1 数字间 _ 复合 token 须 EXIT=3"
+        # 正字：上标 ² 折叠为数字变体走精确未溯源 5；合法 30 过
+        (cmp1 / "ok_sup.md").write_text("n = 8²8\n", encoding="utf-8")
+        assert _rc("verify_numbers.py", str(cmp1 / "ok_sup.md"),
+                   "--sources", str(cmp1 / "src")) == 5, \
+            "R4.25 正字 上标数字须保持精确未溯源 EXIT=5（复合判据不得抢跑）"
+        (cmp1 / "ok30.md").write_text("n = 30\n", encoding="utf-8")
+        assert _rc("verify_numbers.py", str(cmp1 / "ok30.md"),
+                   "--sources", str(cmp1 / "src")) == 0, \
+            "R4.25 正字 合法 n=30 须 EXIT=0"
+        # ①A🔴2/B🔴1 CJK 扩展A 隔断（check_scope 黑名单 + poll 撞限词）
+        a2f = d / "r425_a2.md"
+        a2f.write_text("位\u3400置映射错\n", encoding="utf-8")
+        assert _rc("check_scope.py", str(a2f)) == 3, \
+            "R4.25 ①A2 扩展A隔断事故类别须 EXIT=3"
+        b1run = d / "r425_b1"; b1run.mkdir()
+        (b1run / f"{TASK_ID}__alice.md").write_text("轮\u3400次耗尽\n", encoding="utf-8")
+        assert _rc("poll_run_dir.py", str(b1run), TASK_ID,
+                   "--expected", "alice") == 5, \
+            "R4.25 ①B1 扩展A隔断撞限词须 EXIT=5"
+        # ①B🔴1 前邻无界：扩展B/DANDA/2E3C 前邻 + 日期尾缀伴随模式
+        for ch, label in (("\U00020000", "extB"), ("\u0964", "DANDA"), ("\u2e3c", "2E3C")):
+            pf = d / f"r425_pre_{label}.md"
+            pf.write_text(f"{ch}。pre-backup-2024\n", encoding="utf-8")
+            assert _rc("check_scope.py", str(pf)) == 3, \
+                f"R4.25 ①B1 {label} 前邻 backup 命名须 EXIT=3"
+        # ③A🔴3 set_defaults(**RT) 变量字典解包
+        b3r = d / "r425_b3"; (b3r / "scripts").mkdir(parents=True)
+        (b3r / "docs").mkdir(); (b3r / "tests").mkdir()
+        for n2 in ("check_gates.py", "verify_numbers.py", "verify_member_output.py",
+                   "check_baseline_anchors.py", "reconcile_decisions.py"):
+            src2 = (PKG / "scripts" / n2).read_text(encoding="utf-8")
+            if n2 == "check_gates.py":
+                src2 = src2.replace("    args = ap.parse_args()",
+                                    '    RT = {"require_tag": True}\n'
+                                    "    ap.set_defaults(**RT)\n"
+                                    "    args = ap.parse_args()", 1)
+            (b3r / "scripts" / n2).write_text(src2, encoding="utf-8")
+        (b3r / "docs" / "decision_records.json").write_bytes(
+            (PKG / "docs" / "decision_records.json").read_bytes())
+        import json as _json
+        _anchors = []
+        for _r in _json.loads((PKG / "docs" / "decision_records.json").read_text(
+                encoding="utf-8"))["records"]:
+            _anchors.extend((_r.get("verification") or {}).get("tests") or [])
+        (b3r / "tests" / "anchors.py").write_text(
+            "# " + "\n# ".join(_anchors) + "\n", encoding="utf-8")
+        assert _rc("check_decision_records.py", "--pkg-root", str(b3r), "--json") == 5, \
+            "R4.25 ③A3 set_defaults(**RT) 变量字典解包须 EXIT=5"
+        # 正字：未注入同一最小包 → OK/0
+        b3ok = d / "r425_b3ok"
+        b3r.replace(b3ok)  # 移走攻击包
+        (b3ok / "scripts" / "check_gates.py").write_text(
+            (b3ok / "scripts" / "check_gates.py").read_text(encoding="utf-8").replace(
+                '    RT = {"require_tag": True}\n    ap.set_defaults(**RT)\n'
+                "    args = ap.parse_args()", "    args = ap.parse_args()", 1),
+            encoding="utf-8")
+        assert _rc("check_decision_records.py", "--pkg-root", str(b3ok), "--json") == 0, \
+            "R4.25 正字 未注入最小包须 EXIT=0"
+        # ③B🔴5 数字间无界分隔符（/ | 等 11+ ASCII 标点全绕过 R4.24 枚举）
+        for sep, lab in (("/", "slash"), ("|", "pipe")):
+            sf = d / f"r425_sep_{lab}.md"
+            sf.write_text(f"错误值 20{sep}58% 出现\n", encoding="utf-8")
+            assert _rc("check_scope.py", str(sf)) == 3, \
+                f"R4.25 ③B5 数字间 {sep} 须 EXIT=3"
+        # ②A🔴4/B🔴2 cron manifest 语法非法行 fail-closed 总闸（无冒号/转义键）
+        # cron_watch.sh 是 shell 脚本，_rc（sys.executable）不适用 → bash 直调。
+        cw = d / "r425_cron"; (cw / "run").mkdir(parents=True); (cw / "state").mkdir()
+
+        def _rc_sh(*args: str) -> int:
+            return subprocess.run(["bash", str(PKG / "scripts" / "cron_watch.sh"), *args],
+                                  capture_output=True, text=True, timeout=60).returncode
+        for payload, lab in (('{"task_id" "T-REAL", "event": "spawn"}', "no-colon"),
+                             ('{"\\u0074ask_id": "T-REAL", "event": "spawn"', "uesc")):
+            (cw / "run" / "spawn_manifest.jsonl").write_text(payload + "\n", encoding="utf-8")
+            assert _rc_sh("--run-dir", str(cw / "run"),
+                          "--state-dir", str(cw / "state")) == 3, \
+                f"R4.25 ②A4 cron 语法非法行（{lab}）须 EXIT=3"
+        # 正字：合法 JSON 行（无 task_id → 无巡检对象）→ 0，总闸不误伤合法 manifest
+        (cw / "run" / "spawn_manifest.jsonl").write_text(
+            '{"event": "evidence_check", "actor": "lead", "reason": "抽查"}\n',
+            encoding="utf-8")
+        assert _rc_sh("--run-dir", str(cw / "run"),
+                      "--state-dir", str(cw / "state")) == 0, \
+            "R4.25 正字 合法 JSON manifest（无 task_id）须 EXIT=0"
+        # ②A🔴5/B🔴4 G4 远期 ts + 自报非空 mtimes（带内自报不得豁免）
+        b4 = d / "r425_b4"; b4.mkdir(); (b4 / "src").mkdir()
+        (b4 / "T-X__alice.md").write_text(
+            json.dumps(BASE_ENV) + "\n通用分析\n", encoding="utf-8")
+        (b4 / "T-X__checklist.json").write_text(
+            json.dumps(PASS_CHECKLIST, ensure_ascii=False) + "\n", encoding="utf-8")
+        far2 = (_dt.now() - _td(days=10)).isoformat(timespec="seconds")
+        (b4 / "T-X__output-check.json").write_text(json.dumps({
+            "ts": far2, "task_id": TASK_ID, "checked_artifacts": ["T-X__alice.md"],
+            "artifact_mtimes": {"T-X__alice.md": int(
+                (b4 / "T-X__alice.md").stat().st_mtime)},
+            "unverified": [], "verdict": "PASS", "gate_mode": "warn"},
+            ensure_ascii=False) + "\n", encoding="utf-8")
+        assert _rc("check_gates.py", str(b4), "T-X", "--sources", str(b4 / "src")) == 5, \
+            "R4.25 ②A5 远期 ts + 自报非空 mtimes 须 EXIT=5"
 
 
 def test_g4_waiver_release() -> None:
@@ -577,7 +698,7 @@ def test_g4_waiver_release() -> None:
         (run / f"{TASK_ID}__checklist.json").write_text(
             json.dumps(PASS_CHECKLIST, ensure_ascii=False) + "\n", encoding="utf-8")
         (run / f"{TASK_ID}__output-check.json").write_text(json.dumps({
-            "ts": "2026-11-09T00:00:00", "task_id": TASK_ID,
+            "ts": _near_iso(), "task_id": TASK_ID,
             "checked_artifacts": [art.name], "artifact_mtimes": {art.name: int(art.stat().st_mtime)},
             "unverified": [{"member": "phylo-analyst", "kind": "n_eq", "value": "777"}],
             "verdict": "DEGRADE", "gate_mode": "block",
@@ -1167,7 +1288,7 @@ def test_gate_mode_blocks() -> None:
 
         def g4_ok(gate_mode: str, verdict: str) -> bool:
             (run / f"{TASK_ID}__output-check.json").write_text(json.dumps({
-                "ts": "2026-11-09T00:00:00", "task_id": TASK_ID,
+                "ts": _near_iso(), "task_id": TASK_ID,
                 "checked_artifacts": [art.name], "artifact_mtimes": {art.name: int(art.stat().st_mtime)},
                 "unverified": [], "verdict": verdict, "gate_mode": gate_mode,
                 "sources_used": [str(src)]}, ensure_ascii=False) + "\n", encoding="utf-8")

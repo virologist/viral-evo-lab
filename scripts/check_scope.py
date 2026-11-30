@@ -39,8 +39,30 @@ _LETTER_SIDE_CLASS = "[A-Za-z0-9" + _CJK_CLASS + "]"
 # 同口径：双投影策略——同一分隔符既投影为 `.`（小数点型）又剥离（分组型），
 # 两种语境都覆盖（R4.21 既有策略）。
 _ASCII_NUM_SEPS = "'’′-:_"  # ASCII 单引号 + U+2019 右单引号 + prime + 连字符 + 冒号 + 下划线
-_DOT_SEPS = "".join(sorted(
-    chr(k) for k, v in _EQUIV_TRANS.items() if v == ".")) + "。．｡."
+# R4.25（盲检 A🔴2/B🔴1，族①根治）：句点类投影集改为**无界语义判据**——
+# 非码点枚举。三来源动态生成：① _EQUIV_TRANS 值为 '.' 的键（既有）② 名称
+# 含 FULL STOP 的 Po 字符（覆盖 DANDA U+0964 / U+2E3C STENOGRAPHIC FULL STOP
+# / Armenian U+0589 等一切句点语义标点，R4.24 曾仅枚举 4 个 → DANDA/2E3C 绕过）
+# ③ NFKC 归一化后为 '.' 的字符（兜底 CJK 兼容句点等）。
+# ASCII `.` 显式纳入（投影目标本身，非 _EQUIV_TRANS 键）。
+# 注意：全角 `．`/`｡` NFKC→'.' 已被 ③ 覆盖，仍显式列出以固定语义。
+def _fullstop_seps() -> str:
+    import unicodedata as _u
+    seps = {ord("."), ord("。"), ord("．"), ord("｡")}
+    for cp in range(0x110000):
+        try:
+            ch = chr(cp)
+        except ValueError:
+            continue
+        if _u.category(ch) != "Po":
+            continue
+        name = _u.name(ch, "")
+        if "FULL STOP" in name or _u.normalize("NFKC", ch) == ".":
+            seps.add(cp)
+    return "".join(sorted(chr(cp) for cp in seps))
+
+
+_DOT_SEPS = _fullstop_seps()
 # 注意：ASCII 分隔符**不能**进 _DOT_SEPS——那会让字母侧投影把 `pre-backup`
 # 的 `-` 也投影成 `.`，破坏 `\.pre-` 黑名单字面量。只在下方「数字间」窄
 # 投影中单独处理（两侧均须为数字）。
@@ -66,6 +88,15 @@ _SELF_EXEMPT = frozenset((_GOV_DOC, (_PKG_ROOT / "scripts" / "check_scope.py").r
 PATTERNS = [
     re.compile(r"PP\s*41034380"),                                # 具体 PMID
     re.compile(r"\.pre-[A-Za-z0-9_-]+"),                          # 特定事故的 backup 命名
+    # R4.25（盲检 B🔴1，族①根治）：`\.pre-` 依赖「前邻字符投影为 .」，而投影
+    # 前邻集是码点枚举（CJK 常用区/扩展A、DANDA、U+2E3C…枚举补不完）——
+    # `告\u0964pre-backup-2024`（DANDA 前邻）不投影 → 字面量失配 → clean/0。
+    # 根治（无界语义判据）：黑名单模式本身对前邻无界——事故 backup 命名的
+    # 稳定特征是 `pre-<名>-<数字日期>` 尾缀日期，要求「任意非字母数字可见
+    # 前邻 + pre-xxx-数字」即命中，不再依赖前邻投影完整。与 `\.pre-` 互补
+    # （后者仍拦无日期尾缀的 `.pre-xxx` 命名）。合法裸 `pre-backup`（技术
+    # 术语、无日期尾缀）不命中，零误伤。
+    re.compile(r"(?<![A-Za-z0-9_])pre-[A-Za-z0-9_-]*\d"),
     re.compile(r"1094(?![0-9A-Za-z])"),                                        # commit hash 片段
     re.compile(r"20\.58%"),                                      # 事故具体错误值
     re.compile(r"0\.2058(?![0-9A-Za-z])"),                                    # 事故具体错误值（裸数字）
@@ -73,6 +104,12 @@ PATTERNS = [
     re.compile(r"v6\.6\s*草稿"),                                 # 事故草稿状态
     re.compile(r"d211094"),                                      # 事故 commit
     re.compile(r"位置_?映射.*错"),                                # 事故类别
+    # R4.25（盲检 A🔴2/B🔴1，族①根治）：扩展A/扩展B/兼容区字符插进「位置
+    # 映射错」隔断子串（normalize_for_matching 白名单已收窄常用区，隔断字符
+    # 应被剥除——但若隔断字符**本身**被白名单剥除后恢复正常，此变体已由
+    # is_kept_cjk 收窄根治；本伴随模式兜底「隔断字符恰好不在剥除集」的
+    # 未来邻界：`位置` 与 `映射` 之间允许**任意非常用区CJK**的短隔断。
+    re.compile(r"位置[^一-鿿]{1,3}映射.*错"),                     # 事故类别（隔断容忍）
     re.compile(r"mapping.*error.*G140"),                        # 事故类别（英文）
     re.compile(r"NetNglyc.*错|NG.*错误"),                        # 工具结果错
 ]
@@ -146,11 +183,13 @@ def check_file(p: Path) -> list:
     # 黑名单字面量永假。根因修：投影本身按「分隔点 + 两侧空白」语义匹配，
     # 并纳入全角逗号 U+FF0C；仍只作用于数字/字母之间，不动句尾标点。
     compact_src = re.sub(r"(?<=\d)\s*" + _DOT_CLASS + r"\s*(?=\d)", ".", text)
-    # R4.24（盲检 B🔴2）：数字间 ASCII 分隔符投影为 `.`（小数点型），只匹配
-    # 两侧均为数字——不进 _DOT_SEPS 以免误伤字母侧的 `pre-backup`。
-    _ASCII_NUM_CLASS = "[" + re.escape(_ASCII_NUM_SEPS) + "]"
-    compact_src = re.sub(r"(?<=\d)\s*" + _ASCII_NUM_CLASS + r"\s*(?=\d)",
-                         ".", compact_src)
+    # R4.25（盲检 B🔴5，族①根治）：数字间分隔符投影改**无界语义判据**——
+    # R4.24 的 `_ASCII_NUM_SEPS` 6 码点枚举补不完（`20/58%` 的 `/` 等 11 个
+    # ASCII 标点全绕过）。数字间**任意单字符非数字非空白非点非逗号**一律
+    # 双语境投影：小数点型→`.`（进 compact 管线被扫描）、分组型→剥离
+    # （下方 strip 扫描）。只匹配数字间单字符，不误伤字母侧 `pre-backup`。
+    _ANY_NUM_SEP = r"(?<=\d)\s*[^\d\s.,]\s*(?=\d)"
+    compact_src = re.sub(_ANY_NUM_SEP, ".", compact_src)
     # `.pre-backup-...` 黑名单前置可为字母（`file。pre-...`），句号同样
     # 充当分隔点；字母侧同样归一。
     compact_src = re.sub(r"(?<=" + _LETTER_SIDE_CLASS + r")\s*" + _DOT_CLASS +
@@ -170,13 +209,11 @@ def check_file(p: Path) -> list:
     # 黑名单字面量仍失配。根因修：再做一次「数字间任何分隔符一律剥离」的
     # 紧凑投影（千分位语义），两种投影都扫——点型保小数点、剥离型保分组，
     # 覆盖同一字符的两种语境，不误伤合法文本（只匹配数字间的分隔符）。
-    # R4.24（盲检 B🔴2，族③）：数字间 ASCII 合法分隔符（' ′ ’ - : _）此前
-    # 不在投影集，`20'58%` / `PP 41-034380` 经 normalize_for_matching 剥离
-    # 分隔符后黑名单字面量（`20\.58%` / `PP\s*41034380`）永假 → clean/0。
-    # 与多语小数点投影同口径：数字间任意分隔符一律有两种语境（小数点型 /
-    # 分组型），ASCII 标点纳入剥离集，只匹配数字间、不误伤合法文本。
-    all_seps = "[" + re.escape(_DOT_SEPS + _COMMA_SEPS + _ASCII_NUM_SEPS) + "]"
-    stripped = re.sub(r"(?<=\d)\s*" + all_seps + r"\s*(?=\d)", "", text)
+    # R4.25（盲检 B🔴5，族①根治）：数字间**任意**分隔符的分组型语境剥离——
+    # 无界语义判据（非码点枚举），与小数点型投影（上方 compact 管线内
+    # _ANY_NUM_SEP）互补，覆盖同一字符的两种语境。只匹配数字间单字符，
+    # 不误伤字母侧（`pre-backup`）与句尾标点。
+    stripped = re.sub(r"(?<=\d)\s*[^\d\s.,]\s*(?=\d)", "", text)
     if stripped != text:
         strip_norm = normalize_for_matching(stripped)
         for pat in PATTERNS:

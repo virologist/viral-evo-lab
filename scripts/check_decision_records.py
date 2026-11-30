@@ -112,6 +112,17 @@ _REQUIRE_TAG_HEAD = re.compile(
     r"add_argument\(\s*[\"']--require-tag[\"']", re.S)
 _DEFAULT_ASSIGN = re.compile(r"\bdefault\s*=\s*", re.I)
 _SET_DEFAULT_RT = re.compile(r"\bset_defaults\s*\(", re.I)
+# R4.25（盲检 A🔴3/B🔴3，族③根治）：`**` 解包 fail-closed 提为单一事实源——
+# R4.24 只在 add_argument 路径（_default_in_args）落判据，`set_defaults(**RT)`
+# 变量字典走 set_defaults 分支无字面键 → 漏检 OK/0。正确形态（--require-tag
+# 用 store_true）根本不需要 kwargs 解包；两条消费路径共用同一谓词，
+# 出现 `**` 即静态无法证明解包内无真值 default → 保守判违规。
+_KWARGS_UNPACK = re.compile(r"\*\*")
+
+
+def _has_kwargs_unpack(text: str) -> bool:
+    """参数文本内是否出现 `**` 解包（静态无法证明其内容 → fail-closed）。"""
+    return bool(_KWARGS_UNPACK.search(text))
 
 
 def _default_in_args(args_text: str) -> bool:
@@ -121,7 +132,9 @@ def _default_in_args(args_text: str) -> bool:
     # 根因：`--require-tag` 的正确形态根本不需要 kwargs 解包——一旦出现
     # `**`，静态无法证明解包内不含真值 default，保守判违规（fail-closed）。
     # 与值解析的 `ast.literal_eval` 是同一「无法静态求值即判真」纪律。
-    if re.search(r"\*\*", args_text):
+    # R4.25（族③根治）：判据收敛到 _has_kwargs_unpack 单一事实源，
+    # 与 set_defaults 分支共用（防双路径口径漂移）。
+    if _has_kwargs_unpack(args_text):
         return True
     for m in _DEFAULT_ASSIGN.finditer(args_text):
         # 从 '=' 后取到顶层逗号/右括号（括号内嵌套由扫描处理）
@@ -169,6 +182,12 @@ def has_require_tag_default_true(src: str) -> bool:
         if open_paren < 0:
             continue
         args = _balanced_call_args(src, open_paren)
+        # R4.25（盲检 A🔴3/B🔴3，族③根治）：`set_defaults(**RT)` 变量字典
+        # 解包无字面键 `require_tag=`/`"require_tag":` 可抓 → 两循环全空
+        # → 返回 False 放行。与 add_argument 路径共用 _has_kwargs_unpack
+        # 单一事实源：正确形态不需要解包，出现 `**` 即 fail-closed。
+        if _has_kwargs_unpack(args):
+            return True
         for m in re.finditer(r"require_tag\s*=", args, re.I):
             start = m.end()
             seg = args[start:].split(",", 1)[0].rstrip(")")

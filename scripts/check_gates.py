@@ -846,15 +846,20 @@ def main() -> int:
                             # R4.24（盲检 B🔴5，族②）：远期过去 ts（drift≥2天）
                             # 此前被整段跳过互证，配合空 artifact_mtimes（零指纹）
                             # 与 artifact mtime 早于 oc → 核验后篡改完全不可见。
-                            # 根因：ts 是内容锚，但其自洽性只靠 mtime 这单一可变
-                            # 锚；远期 ts 与合法合成 fixture 同构，无法靠时间区分。
-                            # 根治：ts 落窗口外时要求**外部指纹锚**——真实产物
-                            # （verify_member_output）必写非空 artifact_mtimes；
-                            # 空映射 + 窗口外 ts = 零证据的可疑核验，fail-closed。
+                            # R4.25（盲检 A🔴5/B🔴4，族②根治）：R4.24 的「远期
+                            # ts + 空 mtimes → fail-closed」可被「自报非空
+                            # mtimes」绕过——artifact_mtimes 与 ts 同在攻击者
+                            # 可写的同一 output-check.json 内，填任意值即通过
+                            # 指纹比对（带内自报，非外部锚）。根治：核验时刻
+                            # ts 与 oc 文件 mtime 必须自洽（核验记录落盘时刻
+                            # ≈ 内容声明的核验时刻，2 天窗），窗口外（远期
+                            # 过去/未来）一律 fail-closed，不再以任何自报
+                            # 字段豁免。真实产物（verify_member_output）落盘
+                            # 时 ts=now+写文件即刻完成，drift 仅秒级，恒在窗内。
                             if 0 <= drift < 172800:
                                 ts_touched = drift > 2.0
-                            elif drift >= 172800 and not mtimes:
-                                # 远期过去 ts + 零指纹 = 不可信（无证据证明核验真实发生）
+                            else:
+                                # 窗口外 = 内容锚与文件锚互相矛盾 = 不可信
                                 ts_touched = True
                     except (ValueError, TypeError, OverflowError):
                         ts_touched = True   # ts 不可解析即不可信
