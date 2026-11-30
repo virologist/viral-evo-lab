@@ -2367,7 +2367,11 @@ def test_baseline_anchor_roundtrip() -> None:
         def run(obj) -> tuple[int, dict]:
             anchor.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
             p = subprocess.run(
-                [sys.executable, str(script), "--anchors", str(anchor), "--json"],
+                [sys.executable, str(script), "--anchors", str(anchor), "--json",
+                 # R4.26（族②根治兑现）：本 fixture 用 tag-only 锚 + 真实包根
+                 # （HEAD 可用）——新规则强制 commit，须显式 ACK 才能保留
+                 # tag-only 自包含形态；真实包外锚不得传此开关。
+                 "--i-acknowledge-fixture-no-head-commit"],
                 capture_output=True, text=True, timeout=60)
             out = p.stdout + p.stderr
             assert "Traceback" not in out, f"对账脚本崩溃: {out[:300]}"

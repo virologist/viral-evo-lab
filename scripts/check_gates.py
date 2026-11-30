@@ -198,6 +198,27 @@ def load_workflow_sidecar(run_dir: Path, task_id: str) -> tuple[dict | None, str
         return None, f"sidecar 解析失败: {type(e).__name__}: {e}"
     if not isinstance(obj, dict):
         return None, f"sidecar 顶层须为对象（实为 {type(obj).__name__}）"
+    # R4.26（盲检 B🔴5，族②根治兑现·防「改写 sidecar」）：签名存在时须验签，
+    # 覆盖 task_id|member|workflow。成员把 WF4 改成 WF1 但无法重算 HMAC →
+    # 失配 → G1 FAIL（sidecar 解析失败通道）。无 signature 字段的存量链路
+    # 维持兼容（不误阻断历史产出）；真正的不可伪造需包外私钥，如实披露。
+    sig = obj.get("signature")
+    # R4.26（盲检 B🔴5）：assemble 正式落盘的 sidecar 带 declared_by+source
+    # 标记。若具备这些标记却缺 signature → 签名被删（改写体质证）→ fail-closed。
+    # 无任何 assemble 标记的裸 sidecar 视为存量链路，维持兼容。
+    _is_formal = (obj.get("declared_by") == "team-lead"
+                  or str(obj.get("source") or "").startswith("assemble_spawn_prompt.py"))
+    if sig:
+        tg = _load_text_guard()
+        if tg is None:
+            return None, "sidecar 含 signature 但无法加载验签设施（拒绝放行）"
+        expect = tg.wf_sidecar_signature(
+            str(obj.get("task_id") or ""), str(obj.get("member") or ""),
+            str(obj.get("workflow") or ""))
+        if not isinstance(sig, str) or sig != expect:
+            return None, "sidecar 绑定签名失配（疑 workflow/task_id/member 被改写）——须重新下发"
+    elif _is_formal:
+        return None, "正式 workflow sidecar 缺 signature（疑签名被删以改写 workflow）——须重新下发"
     return obj, ""
 
 
@@ -375,6 +396,11 @@ def check_envelope(art: Path, sidecar_wf: str = "", sidecar_note: str = "") -> t
                     f"workflow={sidecar_wf!r} 类别不符"
                     f"（下发={sc_cls} / 回传={env_cls}）——不得改写任务性质 | {cmp_txt}")
             anchor_txt = f" | workflow✓{sc_cls}"
+        # R4.26（盲检 B🔴5，族②根治兑现·堵「删 sidecar」攻击）：原实现上方
+        # 交叉核验与此处锚定校验都挂靠 sidecar 存在（`if sidecar_wf:`），成员
+        # 删除 sidecar 即让 WF4 锚定需求整体消失 → G1 PASS。根治（fail-closed）：
+        # 信封自报 analysis 类（WF4）即强制 hypothesis_anchor 校验，不依赖
+        # sidecar 是否存在——删 sidecar 不能抹掉分析类任务自身的锚定义务。
         if wf == "WF4":
             anchor = obj.get("hypothesis_anchor")
             if not isinstance(anchor, dict):

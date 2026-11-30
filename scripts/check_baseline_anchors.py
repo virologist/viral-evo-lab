@@ -92,8 +92,14 @@ def _git_head(root: Path) -> str | None:
     return _git(root, "rev-parse", "HEAD") or None
 
 
-def check(anchors: Path, pkg_root: Path) -> tuple[int, dict]:
-    """只读对账主逻辑：返回 (退出码, 报告字典)。所有失败路径有确定性退出码。"""
+def check(anchors: Path, pkg_root: Path, allow_tag_only: bool = False) -> tuple[int, dict]:
+    """只读对账主逻辑：返回 (退出码, 报告字典)。所有失败路径有确定性退出码。
+
+    R4.26（盲检 B🔴3，族②根治兑现）：``allow_tag_only`` 仅用于自包含测试
+    fixture（经 CLI ``--i-acknowledge-fixture-no-head-commit`` 显式确认）——
+    真实锚在 git HEAD 可用时 source.commit 必填且须等于 HEAD，堵「删 commit
+    键仅留 tag → 改锚刷绿」的信任边界缺口。默认 False（fail-closed）。
+    """
     rep: dict = {
         "anchors": str(anchors),
         "pkg_root": str(pkg_root),
@@ -149,11 +155,18 @@ def check(anchors: Path, pkg_root: Path) -> tuple[int, dict]:
         # fixture 可只给 tag（如 {"tag":"v1.5.8"}），不得误拒。
         rep["structural_errors"].append("锚 source 无 commit/tag 溯源字段（不可跳过校验）")
     if isinstance(src, dict) and head:
-        # R4.22（盲检 A🔴7，根因级）：`if src.get("commit")` 在空串/假值时跳过
-        # HEAD 比对，`tag + commit=""` 即可重写锚内容刷绿。根因：source 一旦
-        # 声明 commit 字段，其值就是溯源断言，必须非空且与 HEAD 相符；
-        # 「只给 tag 不给 commit」的 fixture 形态（无该键）仍合法。
-        if "commit" in src:
+        # R4.26（盲检 B🔴3，族②根治兑现）：R4.22/R4.24 的 `if "commit" in src`
+        # 使「删 commit 键仅留 tag」直接跳过 HEAD 溯源——篡改产物+改锚指纹+
+        # 删 commit 即可刷绿 EXIT=0（同一 fixture 带过期 commit 则 DRIFT=5）。
+        # 根因（信任边界）：commit 溯源断言变成可选项。根治：HEAD 可用时
+        # source.commit 必须存在且非空且等于 HEAD；tag-only 形态不再默认合法，
+        # 仅自包含测试 fixture 经显式开关 allow_tag_only 才放行（fail-closed）。
+        if "commit" not in src:
+            if not allow_tag_only:
+                rep["structural_errors"].append(
+                    "锚 source 缺 commit 字段（git HEAD 可用，溯源断言不可省略；"
+                    "仅自包含 fixture 经 --i-acknowledge-fixture-no-head-commit 可豁免）")
+        else:
             cv = src["commit"]
             if not isinstance(cv, str) or not cv.strip():
                 rep["structural_errors"].append(
@@ -330,6 +343,9 @@ def main() -> int:
                     help="刷新显式确认（缺此参数一律拒绝写盘）")
     ap.add_argument("--reason", default="", help="刷新理由（≥8 字符，写入 refresh_history 与治理仓日志）")
     ap.add_argument("--git-log", default=None, help="可选：治理仓锚刷新日志 JSONL（追加，供双位置对账）")
+    ap.add_argument("--i-acknowledge-fixture-no-head-commit", action="store_true",
+                    help="R4.26 自包含测试专用：允许 tag-only 锚免 commit 溯源（真实锚禁用；"
+                         "缺此开关时 git HEAD 可用即强制 source.commit 非空且等于 HEAD）")
     args = ap.parse_args()
 
     anchors = Path(args.anchors).expanduser()
@@ -350,7 +366,7 @@ def main() -> int:
         print(f"\n裁决: {rep['verdict']} → EXIT={rc}")
         return rc
 
-    rc, rep = check(anchors, root)
+    rc, rep = check(anchors, root, allow_tag_only=args.i_acknowledge_fixture_no_head_commit)
     if args.json:
         print(json.dumps({"exit_code": rc, **rep}, ensure_ascii=False, indent=2))
         return rc

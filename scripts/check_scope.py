@@ -96,7 +96,12 @@ PATTERNS = [
     # 前邻 + pre-xxx-数字」即命中，不再依赖前邻投影完整。与 `\.pre-` 互补
     # （后者仍拦无日期尾缀的 `.pre-xxx` 命名）。合法裸 `pre-backup`（技术
     # 术语、无日期尾缀）不命中，零误伤。
-    re.compile(r"(?<![A-Za-z0-9_])pre-[A-Za-z0-9_-]*\d"),
+    # R4.26（盲检 A🔴3，族①根治兑现）：R4.25 把前邻改无界却让名字段仍是
+    # ASCII 枚举 `[A-Za-z0-9_-]*`——`告。pre-备份-2024` 中文名躲过两条模式。
+    # 根治（无界语义判据）：事故 backup 命名的稳定特征 = `pre-` + 任意名
+    # （非空白）+ 数字日期尾缀；名字段不再枚举字符集，用 `\S*` 无界覆盖
+    # 中文/任意脚本/符号名。合法裸 `pre-backup`（无日期尾缀）不命中。
+    re.compile(r"(?<![A-Za-z0-9_])pre-\S*\d"),
     re.compile(r"1094(?![0-9A-Za-z])"),                                        # commit hash 片段
     re.compile(r"20\.58%"),                                      # 事故具体错误值
     re.compile(r"0\.2058(?![0-9A-Za-z])"),                                    # 事故具体错误值（裸数字）
@@ -188,7 +193,12 @@ def check_file(p: Path) -> list:
     # ASCII 标点全绕过）。数字间**任意单字符非数字非空白非点非逗号**一律
     # 双语境投影：小数点型→`.`（进 compact 管线被扫描）、分组型→剥离
     # （下方 strip 扫描）。只匹配数字间单字符，不误伤字母侧 `pre-backup`。
-    _ANY_NUM_SEP = r"(?<=\d)\s*[^\d\s.,]\s*(?=\d)"
+    # R4.26（盲检 A🔴1/B🔴2，族①根治兑现）：R4.25 声称「无界」却仍是单字符
+    # 量词——`20//58%` / `20··58%` 两段分隔符 run 永不投影 → 黑名单恒假。
+    # 根治：数字间**任意长度**非数字/非空白/非点非逗号 run 整体投影为 `.`
+    #（非码点枚举、非长度上限），一次覆盖任意长度分隔符。正字对照：
+    # `成本 20//58 是可选写法` 无 `%` → 投影成 `20.58` 不命中 `20\.58%` → clean。
+    _ANY_NUM_SEP = r"(?<=\d)\s*[^\d\s.,]+\s*(?=\d)"
     compact_src = re.sub(_ANY_NUM_SEP, ".", compact_src)
     # `.pre-backup-...` 黑名单前置可为字母（`file。pre-...`），句号同样
     # 充当分隔点；字母侧同样归一。
@@ -213,7 +223,9 @@ def check_file(p: Path) -> list:
     # 无界语义判据（非码点枚举），与小数点型投影（上方 compact 管线内
     # _ANY_NUM_SEP）互补，覆盖同一字符的两种语境。只匹配数字间单字符，
     # 不误伤字母侧（`pre-backup`）与句尾标点。
-    stripped = re.sub(r"(?<=\d)\s*[^\d\s.,]\s*(?=\d)", "", text)
+    # R4.26（族①根治兑现）：与上方 compact 管线同口径——数字间任意长度
+    # 分隔符 run 整体剥除（分组型语境），覆盖 `20//58` / `20··58` 多字符变体。
+    stripped = re.sub(r"(?<=\d)\s*[^\d\s.,]+\s*(?=\d)", "", text)
     if stripped != text:
         strip_norm = normalize_for_matching(stripped)
         for pat in PATTERNS:

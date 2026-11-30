@@ -89,6 +89,18 @@ _VENDOR_CORE_REL = Path("vendor") / "shared-core" / "assemble_spawn_prompt.py"
 import importlib.util  # noqa: E402
 
 
+def _load_text_guard():
+    """R4.26：加载同目录 _text_guard 的 workflow sidecar 绑定签名（单一事实源）。"""
+    here = Path(__file__).resolve().parent
+    try:
+        spec = importlib.util.spec_from_file_location("_text_guard_wf", here / "_text_guard.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
 def _load_guard():
     """R-10a：加载同目录 guard_readonly（只读区写盘守卫）；加载失败不阻断（降级为无守卫）。"""
     here = Path(__file__).resolve().parent
@@ -574,12 +586,20 @@ def _write_workflow_sidecar(run_dir: str | None, task_id: str | None,
     if not (run_dir and task_id and workflow):
         return ""
     wf_norm = " ".join(workflow.split())   # 折叠内部多余空白
+    # R4.26（盲检 B🔴5，族②根治兑现·防「改写 sidecar」）：sidecar 与成员产出
+    # 同处可写 run_dir，成员把 WF4 改成 WF1 即丢掉锚定义务。加 HMAC 绑定
+    # （覆盖 task_id/member/workflow），门禁失配即 fail-closed。密钥为包内
+    # 常量——成员只读 JSON 字段不重算签名即被拦；成员逆向包脚本重算属更
+    # 高威胁模型，如实披露（真正不可伪造需包外私钥，超出本包零新增锚纪律）。
+    _tg = _load_text_guard()
+    _sig = _tg.wf_sidecar_signature(task_id, member_id, wf_norm) if _tg else ""
     payload = {
         "task_id": task_id,
         "member": member_id,
         "workflow": wf_norm,
         "declared_by": "team-lead",
         "source": "assemble_spawn_prompt.py --workflow",
+        "signature": _sig,
     }
     _g = _load_guard()
     if _g: _g.guard_or_exit(str(Path(run_dir).expanduser() / f"{task_id}__workflow.json"))  # R-10a 只读区守卫

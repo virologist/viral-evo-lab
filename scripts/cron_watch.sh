@@ -51,9 +51,37 @@ mkdir -p "$STATE_DIR" || { echo "❌ state_dir 不可创建" >&2; exit 3; }
 # 原子锁：noclobber 的 `>` 以 O_EXCL 建文件，cron 叠加时后者跳过。
 # 不用 mkdir 目录锁：实测 macOS 沙箱下 rmdir 返回 Operation not permitted，
 # 会留下死锁导致后续巡检永久跳过（v1.5.9 首轮测试实测抓到）。
+# R4.26（盲检 B🔴4，族②根治兑现）：R4.25 的锁是**空文件**，任何人预置/遗留
+# 一个空锁即「跳过本次 EXIT=0」——连 R4.25 新增的 manifest 语法非法
+# fail-closed 总闸都被绕过（有锁→EXIT=0；无锁→EXIT=3）。根因（信任边界）：
+# 锁存在即被当作「上一轮活跃」凭证，无法证明 PID 存活/新鲜。根治：锁写入
+# `PID TS`；遇存量锁时校验 PID 存活 + 时间戳新鲜（≤300s），二者皆真才跳过；
+# 陈旧/未知/畸形锁一律 fail-closed EXIT=3 并清理，绝不静默跳过巡检。
 LOCK="$STATE_DIR/.cron_watch.lock"
-if ! (set -o noclobber; : > "$LOCK") 2>/dev/null; then
-  echo "⏭ 上一轮巡检仍在进行，跳过本次（锁: ${LOCK}）" >&2; exit 0
+LOCK_TTL=300
+if ! (set -o noclobber; printf '%s %s\n' "$$" "$(date +%s)" > "$LOCK") 2>/dev/null; then
+  # 锁已存在——解析 PID + TS 判定活跃性（不信任空壳/伪造形态）
+  _lock_line="$(head -n 1 "$LOCK" 2>/dev/null)"
+  _lock_pid="${_lock_line%% *}"
+  _lock_ts="${_lock_line##* }"
+  _now="$(date +%s)"
+  _live=0
+  case "$_lock_pid$_lock_ts" in
+    *[!0-9]*|"") _live=0 ;;  # 畸形/空 → 未知锁
+    *)
+      if kill -0 "$_lock_pid" 2>/dev/null && \
+         [ "$((_now - _lock_ts))" -ge 0 ] && [ "$((_now - _lock_ts))" -le "$LOCK_TTL" ]; then
+        _live=1
+      fi ;;
+  esac
+  if [ "$_live" -eq 1 ]; then
+    echo "⏭ 上一轮巡检仍在进行（PID ${_lock_pid}, $((_now - _lock_ts))s 前），跳过本次（锁: ${LOCK}）" >&2
+    exit 0
+  fi
+  # 陈旧/未知锁：清理后 fail-closed，不静默跳过（否则可永久停摆巡检）
+  rm -f "$LOCK" 2>/dev/null || true
+  echo "❌ 陈旧/未知巡检锁（内容: ${_lock_line:-<空>}）——已清理，拒绝静默跳过巡检（请重跑）（锁: ${LOCK}）" >&2
+  exit 3
 fi
 trap 'rm -f "$LOCK" 2>/dev/null || true' EXIT
 

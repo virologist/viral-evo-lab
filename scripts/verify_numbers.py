@@ -351,9 +351,27 @@ def prepare_numbers(text: str, min_digits: int = 2):
     # 「未溯源」EXIT=5），幸存到 norm 的非数字才是真分隔符（`30_5` 的 `_`）
     # → 复合 token fail-closed EXIT=3。原文不查——原文里数字变体尚未折叠，
     # `8²8` 会被误判复合（R4.12 既有用例回归实证）。
-    _COMPOUND = r"(?<![A-Za-z])[nNpP]\s*[=:]\s*\d+[^\d\s.,]\d"
-    if re.search(_COMPOUND, norm):
-        return False, [], "数字声明值被合法分隔符劈开为复合 token"
+    # R4.26（盲检 A🔴2/B🔴1，族①根治兑现）：R4.25 声称「无界」却仍是
+    # `[^\d\s.,]` 单字符且排除逗号——`30__5`（双下划线）、`30,,5`（双逗号）
+    # 均漏网，提取前缀 30 被池中 30 洗白 → PASS（并传导 G2 全门 PASS）。
+    # 根治（无界语义判据 + 合法 token 白名单，非码点枚举/非长度上限）：
+    #   ① 声明值内出现「数字 + 任意长度分隔符 run + 数字」即候选复合 token；
+    #   ② 对每个候选，若整个 token 是合法单一数字（纯整数 / 小数 / 标准
+    #      千分位分组 `\d{1,3}(,\d{3})+` / 千分位带小数）→ 放行；
+    #   ③ 否则 fail-closed。分隔符 run 无界、字符集无界（含 `,` `_` `/` 等）。
+    # 正字对照：`n = 888` / `n = 1,234` / `n = 30.5` 均为合法单一 token → 放行。
+    _COMPOUND_ANY = r"(?<![A-Za-z])([nNpP])\s*[=:]\s*(\d+[^\d\s]+\d+)"
+    def _is_legal_number_token(tok: str) -> bool:
+        # 合法单一数字：整数 / 小数 / 标准千分位（含千分位后的小数）
+        if re.fullmatch(r"\d+(?:\.\d+)?", tok):
+            return True
+        if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", tok):
+            return True
+        return False
+    for _m in re.finditer(_COMPOUND_ANY, norm):
+        _tok = _m.group(2)
+        if not _is_legal_number_token(_tok):
+            return False, [], "数字声明值被合法分隔符劈开为复合 token"
     # 归一化后再查一次劈开（全角→ASCII 后可能出现新的相邻数字-符号结构）
     if has_split_number(norm) or has_broken_key_pattern(norm):
         return False, [], "归一化后数字被隔断"

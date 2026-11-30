@@ -37,6 +37,19 @@ import unicodedata
 import unicodedata
 from pathlib import Path
 
+# R4.26（盲检 B🔴5，族②根治兑现）：workflow sidecar 不可伪造绑定的单一事实源。
+# 覆盖 task_id|member|workflow 的 HMAC-SHA256 密钥——两处消费方（assemble 落盘 /
+# check_gates 验签）共用此常量，避免双实现口径漂移（族③纪律）。
+import hashlib as _hashlib
+import hmac as _hmac
+_WF_BIND_KEY = "viral-evo-lab/wf-sidecar-binding/v1.5.43"
+
+
+def wf_sidecar_signature(task_id: str, member: str, workflow: str) -> str:
+    """生成 workflow sidecar 绑定签名（单一事实源，落盘/验签共用）。"""
+    bind = f"{task_id}|{member}|{workflow}".encode("utf-8")
+    return _hmac.new(_WF_BIND_KEY.encode("utf-8"), bind, _hashlib.sha256).hexdigest()
+
 # R4.3（2026-11-19 · 盲检①🔴6 + 主代理对抗实证）：从「枚举 C0 字符」升级为
 # **Unicode 类别检测**——零宽/格式字符（Cf，如 U+200B/ZWSP、U+FEFF、U+2060、
 # U+00AD 软连字符）交错在数字旁同样让正则静默失配 → checked=0 → PASS fail-open，

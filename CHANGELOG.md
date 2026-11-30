@@ -4,6 +4,27 @@ All notable changes to **viral-evo-lab** are documented here. Format follows [Ke
 
 > **2026-11-07 补记说明**：v1.1.1~v1.5.0 区间曾长期缺条目（版本记录断层，已按治理约束⑤索引同步修复）。以下补记条目均从 git tag 链与提交信息反推，逐条附 commit hash 溯源；措辞可能较当时实况简略，以 git 历史为准。
 
+## [1.5.43] - 2026-11-30（R4.26 v1.5.42 双路盲检 6 条 · 兑现 R4.25「无界根治」承诺）
+
+### 裁决背景
+v1.5.42 两路盲检（A3+B5 去重 6 条）全部逐条独立复现坐实、零证伪、均附正字对照；归族全在已知三族（族①3/族②3），形式「无新根因族」。但盲检坐实 R4.25 声称的「无界语义判据」实现仍是**单字符有界量词 / ASCII 名类枚举**——属「根治承诺未兑现」而非同族新变体。管家节点裁决「开 R4.26 兑现根治，升 v1.5.43 重启计数」（§6.2 归类争议由管家裁决）。本版按三族根治手段一次性改造，不逐条补枚举。
+
+### 族①形态/编码识别不全 → 无界语义判据（兑现）
+- **`check_scope` 数字间分隔符投影**：`[^\d\s.,]` 单字符量词 → `[^\d\s.,]+` 任意长度 run 整体投影。`20//58%` / `20··58%` 等多字符分隔符 run 不再绕过（R4.25 单字符版 `20/58%` 拦、`20//58%` 漏）。compact 小数点型与 strip 分组型两处同口径。
+- **`verify_numbers._COMPOUND` 复合 token**：单字符且排除逗号 → 无界 run `[^\d\s]+` + 合法 token 白名单（`\d+(\.\d+)?` / 标准千分位 `\d{1,3}(,\d{3})+(\.\d+)?`）。`30__5` / `30,,5` 拦，`1,234` / `30.5` / `888` 放行。仍只在 norm 侧检测（上标变体不误伤）。
+- **`check_scope` `pre-` 名**：ASCII 枚举 `[A-Za-z0-9_-]*` → 无界 `\S*`。`pre-备份-2024` 中文名拦，合法裸 `pre-backup`（无日期尾缀）放行。
+
+### 族②信任边界错误 → fail-closed 总闸 + 外部锚（兑现）
+- **`check_baseline_anchors` commit 溯源强制化**：R4.22 的 `if "commit" in src` 使「删 commit 键仅留 tag」跳过 HEAD 溯源——篡改产物+改锚指纹+删 commit 即刷绿 EXIT=0（带过期 commit 则 DRIFT=5）。根治：git HEAD 可用时 source.commit 必填、非空、等于 HEAD；tag-only 仅自包含 fixture 经 `--i-acknowledge-fixture-no-head-commit` 显式开关放行。攻击态 EXIT=3。
+- **`cron_watch` 锁活跃性证明**：空锁文件被预置即「跳过本次 EXIT=0」，绕过 R4.25 的 manifest 语法 fail-closed 总闸。根治：锁写 `PID TS`，遇存量锁校验 PID 存活 + 时间戳新鲜（≤300s），活锁才跳过；陈旧/未知/畸形锁清理后 fail-closed EXIT=3。三态实测：活锁跳过/0、陈旧空锁/3、无锁正常巡检。
+- **`check_gates`/`assemble_spawn_prompt` workflow sidecar 不可伪造绑定**：sidecar 与成员产出同处可写 run_dir，改 WF4→WF1 或删除即丢锚定义务。根治两层：①信封自报 analysis 类（WF4）即强制 hypothesis_anchor 校验，不依赖 sidecar 存在（堵删除）；②sidecar 加 HMAC-SHA256 绑定（覆盖 task_id/member/workflow，密钥单一事实源 `_text_guard.wf_sidecar_signature`），失配/正式 sidecar 缺签名 → G1 FAIL（堵改写）。
+
+### 验证
+- 6 条攻击态全部转 fail-closed（check_scope EXIT=3 / verify_numbers EXIT=3 / 锚 EXIT=3 / cron EXIT=3 / sidecar G1 FAIL），正字对照全部保持（含 `20//58` 无% clean、合法千分位/小数、未篡改锚 OK、活锁跳过、合法签名 WF4 G1 PASS）
+- 回归复用 `test_gate_fuzz` 单函数零新增（机器锚 61/61），tag-only fixture 经显式开关保留
+- pytest 19/19 · manifest 80 一致 · compileall 全绿
+- 如实披露：HMAC 密钥在包内（成员逆向包脚本重算签名属更高威胁模型；真正不可伪造需包外私钥，超出本包零新增机器锚纪律）
+
 ## [1.5.42] - 2026-11-30（R4.25 v1.5.41 双路盲检 8 条邻界遗漏 · 三族根治一次性收口）
 
 ### 根治背景

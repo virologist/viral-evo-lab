@@ -1,17 +1,17 @@
 {
- "generated": "2026-11-30T20:18:57",
+ "generated": "2026-11-30T23:54:34",
  "file_count": 80,
  "files": {
   ".claude-plugin/marketplace.json": {
-   "sha16": "84c18d53227f512d",
+   "sha16": "e5d5dbdb78575785",
    "bytes": 706
   },
   ".claude-plugin/plugin.json": {
-   "sha16": "2b50672464b045fe",
+   "sha16": "c026a31571af21da",
    "bytes": 6693
   },
   ".codebuddy-plugin/plugin.json": {
-   "sha16": "2259e3e0cdab45d2",
+   "sha16": "000562df0259e008",
    "bytes": 6722
   },
   ".gitignore": {
@@ -31,8 +31,8 @@
    "bytes": 39918
   },
   "CHANGELOG.md": {
-   "sha16": "fc9abab4df566db6",
-   "bytes": 147297
+   "sha16": "1baeffd3cc35b27e",
+   "bytes": 150809
   },
   "CLAUDE.md": {
    "sha16": "8412c2c388a01f7f",
@@ -163,36 +163,36 @@
    "bytes": 6211
   },
   "scripts/_text_guard.py": {
-   "sha16": "4ade43cde435d8f1",
-   "bytes": 24625
+   "sha16": "afe09339f5ccba69",
+   "bytes": 25342
   },
   "scripts/assemble_spawn_prompt.py": {
-   "sha16": "7d2174a34d74bc8f",
-   "bytes": 47790
+   "sha16": "118d8bc658519685",
+   "bytes": 48858
   },
   "scripts/audit_decision_log.py": {
    "sha16": "25400f8c5e6d85e7",
    "bytes": 11109
   },
   "scripts/check_baseline_anchors.py": {
-   "sha16": "b5049ee43bc7c335",
-   "bytes": 18362
+   "sha16": "1ad69041aa8296a3",
+   "bytes": 19642
   },
   "scripts/check_decision_records.py": {
    "sha16": "405fe45232fc81df",
    "bytes": 20514
   },
   "scripts/check_gates.py": {
-   "sha16": "60caa45607246eca",
-   "bytes": 58163
+   "sha16": "09ec92c3155a0681",
+   "bytes": 60147
   },
   "scripts/check_scope.py": {
-   "sha16": "315dcc9fed9d5775",
-   "bytes": 18349
+   "sha16": "eff01c1bdb6c2bc3",
+   "bytes": 19531
   },
   "scripts/cron_watch.sh": {
-   "sha16": "eda999739d15f599",
-   "bytes": 9560
+   "sha16": "ec47a402ec82e52a",
+   "bytes": 11083
   },
   "scripts/find_knowledge.py": {
    "sha16": "180c06ee5265e0c7",
@@ -243,8 +243,8 @@
    "bytes": 10843
   },
   "scripts/verify_numbers.py": {
-   "sha16": "81c9bd2eddad571a",
-   "bytes": 37688
+   "sha16": "35cfeacc52a3b300",
+   "bytes": 38981
   },
   "scripts/write_checklist.py": {
    "sha16": "b13758f90e2c617b",
@@ -307,8 +307,8 @@
    "bytes": 26688
   },
   "tests/test_gate_fuzz.py": {
-   "sha16": "7936a337740da13c",
-   "bytes": 213470
+   "sha16": "ce85ce79283f0f52",
+   "bytes": 213801
   },
   "tests/test_vendor_core.py": {
    "sha16": "f8d84c878e702178",
