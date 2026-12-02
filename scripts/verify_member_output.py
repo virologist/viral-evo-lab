@@ -174,11 +174,24 @@ def main() -> int:
     # 落盘 output-check.json（C1 修复：记录 artifact mtime 指纹，防核验后改动绕过留痕）
     if not args.no_checklist:
         verdict = "PASS" if not all_unverified else "DEGRADE"
+        # R4.27（盲检 A🔴7，族②真根治）：mtime 可被 touch 任意回拨，单靠
+        # mtime 指纹无法证明「核验后内容未变」（成员改内容+复位 mtime 即
+        # 全过）。加内容 SHA256 指纹——内容哈希不可靠 touch 伪造，成员改
+        # 内容后必须重算哈希写回 oc（oc 亦在可写域，属更高威胁模型，如实
+        # 披露；但盲检的「复位 mtime 不重算」攻击被彻底堵住）。
+        import hashlib as _hl
+        _sha = {}
+        for a in artifacts:
+            try:
+                _sha[a.name] = _hl.sha256(a.read_bytes()).hexdigest()
+            except OSError:
+                pass
         payload = {
             "ts": datetime.now().isoformat(timespec="seconds"),
             "task_id": args.task_id,
             "checked_artifacts": [a.name for a in artifacts],
             "artifact_mtimes": {a.name: int(a.stat().st_mtime) for a in artifacts},
+            "artifact_sha256": _sha,
             "unverified": all_unverified,
             "verdict": verdict,
             "gate_mode": "block" if args.gate else "warn",

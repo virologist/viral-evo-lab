@@ -4,6 +4,26 @@ All notable changes to **viral-evo-lab** are documented here. Format follows [Ke
 
 > **2026-11-07 补记说明**：v1.1.1~v1.5.0 区间曾长期缺条目（版本记录断层，已按治理约束⑤索引同步修复）。以下补记条目均从 git tag 链与提交信息反推，逐条附 commit hash 溯源；措辞可能较当时实况简略，以 git 历史为准。
 
+## [1.5.44] - 2026-12-02（R4.27 v1.5.43 双路盲检 8 条 · 兑现 R4.26「真根治」承诺）
+
+### 裁决背景
+v1.5.43 两路盲检（A7+B5 去重 8 条）全部逐条独立复现坐实、零证伪、均附正字对照；归族全在已知三族（族①1/族②6/族③1），形式「无新根因族」。但 7 条直证 R4.26 的「真根治」仍是假根治：HMAC 靠自报标记判正式性（删标记绕过）、无界 run 排除点逗号（`20..58%` 绕过）、复合 token 只覆盖 n/p（dprime/pct 漏网）、cron 把 PID/TS 内容当外部锚（伪造活锁）、G4 用可写 mtime 互为锚（复位篡改）。连续第三次「根治承诺未兑现」。管家节点裁决「开 R4.27 真根治，升 v1.5.44 重启计数」——判据改的是冻结门槛不是质量标准，fail-open 优先修的硬纪律不放松。
+
+### 族①形态/编码识别不全 → 完整数值 token 归一化
+- `check_scope.py`：数字间分隔符投影从 `[^\d\s.,]+`（排除点逗号）改为「单字符非点逗号 **或** 任意 ≥2 字符 run（含点逗号）」的语义并集——`20..58%`/`20,,58%`/`20.//58%` 混合 run 整体投影命中黑名单；单个 `.`/`,` 保持合法小数/千分位语义，正字 `20..58 无%` 不误伤；同步保留 R4.25 单字符语境（U+066B `41٫034380`）与 R4.27 多字符语境。
+
+### 族③实现口径漂移 → 单一事实源全覆盖
+- `verify_numbers.py`：复合 token 谓词从硬编码 `[nNpP]` 改为「声明信号（赋值符/`[dD]′`/`CI[`/`%` 后缀）+ 完整数值 token 语义判定」——覆盖 PATTERNS 全部 5 类声明（n/p/dprime/ci/pct），`D′=30__5`/`20__58%` 不再被拆出合法片段洗白；合法 `n=888`/`n=1,234`/`D′=30.5`/`20.58%` 正字不误伤。
+
+### 族②信任边界错误 → 不可伪造外部锚/fail-closed
+- `cron_watch.sh`：锁从「文件内容 PID+TS」（可伪造活进程 PID+当前 ts 绕过 manifest fail-closed 总闸）改为**内核 flock**——Python fcntl 持锁期间 subprocess 跑巡检主体，锁绑定内核 fd、进程退出自动释放，文件内容不再作凭证；预置/伪造锁文件全部失效；正常并发仍跳过 EXIT=0。
+- `check_baseline_anchors.py`：包根无 git HEAD 时不再跳过全部溯源——除非显式 fixture 开关 `--i-acknowledge-fixture-no-head-commit`，否则 tag-only 锚结构错误 EXIT=3（删 .git 不能降级为合法）。
+- `check_gates.py` G4：① oc 缺 `ts`（核验时刻内容锚）从免检改为 fail-closed；② `verify_member_output.py` 落 oc 时加 `artifact_sha256` 内容哈希，G4 优先比对——mtime 可 touch 回拨但内容哈希不能，`改内容+复位mtime` 攻击被拦（成员重算哈希写回 oc 属更高威胁模型，如实披露）。
+- `check_gates.py` sidecar：① 正式性判据从自报 `declared_by`/`source` 改为结构判定（task_id+member+workflow 三字段即正式），删 signature+标记绕过 → G1 FAIL；② 引入**包外工作流声明账台**（`VIRAL_EVO_WF_LEDGER`，成员不可写路径，与基线锚同构）——assemble 落 sidecar 时双写 HMAC 签名账台行，check_gates 账台模式下以账台为唯一权威，删 sidecar + 信封省略 workflow 仍以已声明 WF4 执行锚定校验；未设账台维持存量兼容。
+
+### 验证
+pytest 18→19 passed（含本轮回归）、manifest 80 文件重生成、compileall 全过；包外锚刷前 DRIFT→刷后 22-22，`source.tag=v1.5.44`。
+
 ## [1.5.43] - 2026-11-30（R4.26 v1.5.42 双路盲检 6 条 · 兑现 R4.25「无界根治」承诺）
 
 ### 裁决背景

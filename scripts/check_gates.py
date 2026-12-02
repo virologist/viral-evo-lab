@@ -178,6 +178,42 @@ def workflow_class(wf_raw) -> str:
     return "analysis" if normalize_workflow(wf_raw) == "WF4" else "other"
 
 
+def load_workflow_ledger(task_id: str) -> tuple[dict | None, str]:
+    """R4.27（盲检 A🔴2，族②真根治）：读包外工作流声明账台中该 task 的权威声明。
+
+    账台路径由环境变量 VIRAL_EVO_WF_LEDGER 指定（部署约定：成员不可写）。
+    返回 (声明对象|None, 错误说明)。未设置账台 → (None, "") = 存量模式。
+    账台有该 task 声明但签名失配 → 错误说明（G1 FAIL）；账台无该 task →
+    (None, "TASK_NOT_IN_LEDGER") 供调用方 fail-closed（账台模式下未登记即未授权）。
+    """
+    import os as _os
+    ledger = _os.environ.get("VIRAL_EVO_WF_LEDGER", "").strip()
+    if not ledger:
+        return None, ""
+    p = Path(ledger).expanduser()
+    if not p.is_file():
+        return None, "LEDGER_MISSING"
+    last = None
+    try:
+        for line in p.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            obj = json.loads(line)
+            if isinstance(obj, dict) and obj.get("task_id") == task_id:
+                last = obj
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError) as e:
+        return None, f"LEDGER_UNREADABLE: {type(e).__name__}"
+    if last is None:
+        return None, "TASK_NOT_IN_LEDGER"
+    tg = _load_text_guard()
+    expect = tg.wf_sidecar_signature(
+        str(last.get("task_id") or ""), str(last.get("member") or ""),
+        str(last.get("workflow") or "")) if tg else ""
+    if not expect or last.get("ledger_sig") != expect:
+        return None, "LEDGER_SIG_MISMATCH"
+    return last, ""
+
+
 def load_workflow_sidecar(run_dir: Path, task_id: str) -> tuple[dict | None, str]:
     """L3（2026-11-09 · A-1 修复）：读主理人下发的工作流声明 sidecar。
 
@@ -203,10 +239,18 @@ def load_workflow_sidecar(run_dir: Path, task_id: str) -> tuple[dict | None, str
     # 失配 → G1 FAIL（sidecar 解析失败通道）。无 signature 字段的存量链路
     # 维持兼容（不误阻断历史产出）；真正的不可伪造需包外私钥，如实披露。
     sig = obj.get("signature")
-    # R4.26（盲检 B🔴5）：assemble 正式落盘的 sidecar 带 declared_by+source
-    # 标记。若具备这些标记却缺 signature → 签名被删（改写体质证）→ fail-closed。
-    # 无任何 assemble 标记的裸 sidecar 视为存量链路，维持兼容。
-    _is_formal = (obj.get("declared_by") == "team-lead"
+    # R4.27（盲检 A🔴1/B🔴1，族②真根治）：R4.26 的 `_is_formal` 靠
+    # `declared_by`/`source` **自报标记**判断正式性——成员把 workflow 改
+    # WF1 后顺手删掉 signature+declared_by+source 三字段即退回「裸 sidecar
+    # 存量兼容」通道，HMAC 绑定整体失效。根因：正式性判据本身在成员可写
+    # 域内且是自报字段（删标记即自证「存量」）。根治：正式性改由 sidecar
+    # 的**结构**判定——assemble 落盘的 sidecar 必含 task_id+member+workflow
+    # 三字段，成员删标记后这三字段仍在 → 判正式 → 缺/失配签名 fail-closed。
+    # 只有连 task_id/member 都没有的裸壳才视为存量（测试手写 fixture 形态）。
+    _has_core = all(isinstance(obj.get(k), str) and obj.get(k).strip()
+                    for k in ("task_id", "member", "workflow"))
+    _is_formal = (_has_core
+                  or obj.get("declared_by") == "team-lead"
                   or str(obj.get("source") or "").startswith("assemble_spawn_prompt.py"))
     if sig:
         tg = _load_text_guard()
@@ -666,14 +710,29 @@ def main() -> int:
     # A-1 修复（2026-11-09）：读取主理人下发的工作流声明 sidecar 作权威源，
     # 与成员信封做**双向类别级交叉核验**——成员自报 workflow 不得降级规避。
     # sidecar 缺失 = 存量链路 → 不传 sidecar_wf，退回「只信信封」旧行为。
+    # R4.27（盲检 A🔴2，族②真根治）：账台模式（VIRAL_EVO_WF_LEDGER 设置）下，
+    # 权威声明以**包外账台**为准（成员不可写）——sidecar 被删/信封省略
+    # workflow 均无法抹掉账台里已登记的任务声明。账台缺失/失配/未登记该 task
+    # → G1 fail-closed。
+    ledger, led_err = load_workflow_ledger(args.task_id)
     sidecar, sc_err = load_workflow_sidecar(run_dir, args.task_id)
-    sidecar_wf = ""
-    if sc_err:
-        # sidecar 存在但畸形：不可静默降级为「无声明」——那等于让主理人的
-        # 权威声明因一次写坏就整体失效。判 G1 FAIL（须修 sidecar 重跑）。
+    if led_err:
+        # 账台模式：账台不可用即 fail-closed（拒绝退回可写 sidecar/信封）
+        record("G1 信封完整", False,
+               f"包外工作流声明账台不可用（{led_err}）——拒绝只信可写 sidecar/信封")
+        sidecar_wf = None
+    elif ledger is not None:
+        # 账台模式：以包外账台声明为唯一权威，sidecar/信封均不可覆盖
+        sidecar_wf = ledger.get("workflow") or ""
+        if sidecar and str(sidecar.get("workflow") or "") != sidecar_wf:
+            record("G1 信封完整", False,
+                   "sidecar workflow 与包外账台声明不符（疑成员改写）——须重新下发")
+            sidecar_wf = None
+    elif sc_err:
+        # 存量模式：sidecar 存在但畸形 → 不静默降级为「无声明」
         record("G1 信封完整", False,
                f"工作流声明 sidecar 解析失败：{sc_err}——须修复后重跑（不得降级为无声明）")
-        sidecar_wf = None  # 标记：跳过逐 artifact 校验，避免误报
+        sidecar_wf = None
     elif sidecar:
         sidecar_wf = sidecar.get("workflow") or ""
         if not isinstance(sidecar_wf, str) or not sidecar_wf.strip():
@@ -681,7 +740,7 @@ def main() -> int:
                    "工作流声明 sidecar 缺 workflow 字段或非字符串——须修复后重跑")
             sidecar_wf = None
     else:
-        sidecar_wf = ""
+        sidecar_wf = ""  # 存量模式：无账台无 sidecar → 只信信封
 
     if sidecar_wf is not None:
         env_ok, env_detail = True, []
@@ -821,6 +880,28 @@ def main() -> int:
                 a.name for a in artifacts
                 if a.name in mtimes and int(a.stat().st_mtime) != mtimes[a.name]
             ]
+            # R4.27（盲检 A🔴7，族②真根治）：mtime 可 touch 回拨，单靠 mtime
+            # 指纹挡不住「改内容+复位 mtime」。oc 里的 artifact_sha256（内容
+            # 哈希，生产端 verify_member_output 恒写）优先比对——内容变了
+            # 即 fail-closed，与 mtime 是否复位无关。缺失该字段时退回 mtime
+            # 判定（存量 oc 兼容）。
+            sha_map = oc_data.get("artifact_sha256", {})
+            if not isinstance(sha_map, dict):
+                sha_map = {}
+            if sha_map:
+                import hashlib as _hl
+                sha_tampered = []
+                for a in artifacts:
+                    if a.name in sha_map:
+                        try:
+                            if _hl.sha256(a.read_bytes()).hexdigest() != sha_map[a.name]:
+                                sha_tampered.append(a.name)
+                        except OSError:
+                            sha_tampered.append(a.name)
+                if sha_tampered:
+                    for n in sha_tampered:
+                        if n not in tampered:
+                            tampered.append(n)
             gate_mode = oc_data.get("gate_mode")
             # L3（2026-11-09 · A-3 修复）：原实现用 if/elif 组织，
             # 阻断态分支**短路**了 mtime 篡改检测——实测「篡改 artifact + 写 waiver」
@@ -857,7 +938,13 @@ def main() -> int:
             # 根因：ts 是核验时刻内容锚，一旦落盘必为合法 ISO 字符串且不晚于
             # 当前时刻。分两层：① ts 字段存在但非字符串/空/不可解析/未来 →
             # 锚本身不可信，fail-closed；② 合法过去 ts 才进入 mtime 互证窗口。
-            if "ts" in oc_data:
+            # R4.27（盲检 A🔴6，族②真根治）：原 `if "ts" in oc_data` 使
+            # 「整段删 ts」跳过全部时序判定 → G4 PASS（核验时刻锚缺失却被
+            # 当无罪）。生产端 verify_member_output.py 恒写 ts，ts 是核验
+            # 时刻的必需内容锚——缺失与非法同判 fail-closed，不再有免检分支。
+            if "ts" not in oc_data:
+                ts_touched = True  # 核验时刻锚缺失 = 不可信（fail-closed）
+            else:
                 if not isinstance(ts_val, str) or not ts_val.strip():
                     ts_touched = True  # 非字符串/空 ts 不可信
                 else:

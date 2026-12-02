@@ -264,9 +264,18 @@ def run_case(name: str, artifact_text: str, waivers, oc, expect=None) -> tuple[b
             (d / f"{TASK_ID}__workflow.json").write_text(
                 json.dumps(sc, ensure_ascii=False) + "\n", encoding="utf-8")
         elif isinstance(sc, str):
+            # R4.27：正式 sidecar 必带 HMAC 签名（成员删签名即 fail-closed），
+            # 测试用合法签名保持与真实装配链路同口径（避免裸壳被新判据误伤）。
+            import importlib.util as _iu
+            _tg_path = SCRIPT_DIR / "_text_guard.py" if "SCRIPT_DIR" in globals() else \
+                Path(__file__).resolve().parent.parent / "scripts" / "_text_guard.py"
+            _spec = _iu.spec_from_file_location("_tg_sig", str(_tg_path))
+            _tg = _iu.module_from_spec(_spec); _spec.loader.exec_module(_tg)
+            _sc_obj = {"task_id": TASK_ID, "member": "phylo-analyst",
+                       "workflow": sc}
+            _sc_obj["signature"] = _tg.wf_sidecar_signature(TASK_ID, "phylo-analyst", sc)
             (d / f"{TASK_ID}__workflow.json").write_text(
-                json.dumps({"task_id": TASK_ID, "member": "phylo-analyst",
-                            "workflow": sc}, ensure_ascii=False) + "\n", encoding="utf-8")
+                json.dumps(_sc_obj, ensure_ascii=False) + "\n", encoding="utf-8")
         # 需要 G5 PASS 的用例（基线 / 明确要求 exit=0）补合规 checklist
         if name.startswith(("基线", "WF4合规")):
             _write(d / f"{TASK_ID}__checklist.json", PASS_CHECKLIST)
@@ -275,6 +284,11 @@ def run_case(name: str, artifact_text: str, waivers, oc, expect=None) -> tuple[b
         if oc is None:
             (d / f"{TASK_ID}__output-check.json").write_text("null\n", encoding="utf-8")
         else:
+            # R4.27：ts 缺失现为 fail-closed（核验时刻锚必需）。测试 oc 若未显式
+            # 设 ts 且形态为合法对象，补一个近时刻 ts 保持与生产端同口径；
+            # 显式设 ts 的畸形/未来用例不受影响。
+            if isinstance(oc, dict) and "artifact_mtimes" in oc and "ts" not in oc:
+                oc = dict(oc, ts=_near_iso())
             _write(d / f"{TASK_ID}__output-check.json", oc)
         cmd = [sys.executable, str(CHECK_GATES), str(d), TASK_ID]
         if expect.get("sources"):
@@ -886,7 +900,7 @@ def test_disposition_gate() -> None:
     with tempfile.TemporaryDirectory(prefix="g4_r420_") as td:
         d = Path(td)
         (d / "T-FUZZ__phylo-analyst.md").write_text("n = 777\n", encoding="utf-8")
-        oc = {"artifact_mtimes": {}, "gate_mode": "block", "verdict": "DEGRADE",
+        oc = {"ts": _near_iso(), "artifact_mtimes": {}, "gate_mode": "block", "verdict": "DEGRADE",
               "unverified": [{"member": "phylo-analyst", "kind": "n_eq", "value": "777"}]}
         (d / "T-FUZZ__output-check.json").write_text(json.dumps(oc), encoding="utf-8")
         (d / "T-FUZZ__waivers.json").write_text(json.dumps({"waivers": [
@@ -926,7 +940,7 @@ def test_disposition_gate() -> None:
         art.write_text(json.dumps(BASE_ENV) + "\n", encoding="utf-8")
         (d / "T-FUZZ__waivers.json").write_text("null\n", encoding="utf-8")
         (d / "T-FUZZ__output-check.json").write_text(
-            json.dumps({"artifact_mtimes": {}}), encoding="utf-8")
+            json.dumps({"ts": _near_iso(), "artifact_mtimes": {}}), encoding="utf-8")
         def g5rc(ocl):
             (d / "T-FUZZ__checklist.json").write_text(json.dumps(ocl), encoding="utf-8")
             return subprocess.run([sys.executable, str(CHECK_GATES), str(d), TASK_ID,
@@ -1314,7 +1328,7 @@ def test_gate_mode_blocks() -> None:
                 env_s + "样本 n=777777\n", encoding="utf-8")  # 同数字，未标注
             # 场景①：bob 的未溯源数字（仅 alice 标注）→ G2 必须 FAIL
             (rd / f"{TASK_ID}__output-check.json").write_text(json.dumps({
-                "task_id": TASK_ID, "artifact_mtimes": {},
+                "ts": _near_iso(), "task_id": TASK_ID, "artifact_mtimes": {},
                 "unverified": [{"member": "bob", "kind": "n_eq", "value": "777777"}],
                 "verdict": "DEGRADE", "gate_mode": "block"}, ensure_ascii=False),
                 encoding="utf-8")
@@ -1327,7 +1341,7 @@ def test_gate_mode_blocks() -> None:
                 "跨成员标注串味：alice 的标注不得洗白 bob 未标注的同数字（G2/G4 须 FAIL）"
             # 场景②：数字所属成员自己标注（alice）→ 可放行，证明不是一刀切全 FAIL
             (rd / f"{TASK_ID}__output-check.json").write_text(json.dumps({
-                "task_id": TASK_ID, "artifact_mtimes": {},
+                "ts": _near_iso(), "task_id": TASK_ID, "artifact_mtimes": {},
                 "unverified": [{"member": "alice", "kind": "n_eq", "value": "777777"}],
                 "verdict": "DEGRADE", "gate_mode": "block"}, ensure_ascii=False),
                 encoding="utf-8")

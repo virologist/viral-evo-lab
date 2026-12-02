@@ -605,6 +605,23 @@ def _write_workflow_sidecar(run_dir: str | None, task_id: str | None,
     if _g: _g.guard_or_exit(str(Path(run_dir).expanduser() / f"{task_id}__workflow.json"))  # R-10a 只读区守卫
     out = Path(run_dir).expanduser() / f"{task_id}__workflow.json"
     out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    # R4.27（盲检 A🔴2，族②真根治·堵「删 sidecar + 信封省略 workflow」）：
+    # sidecar 与产物同处成员可写 run_dir，成员删整个 sidecar + 信封省略
+    # workflow 即让 WF4 锚定义务凭空消失（check_gates 无从知晓任务本为 WF4）。
+    # 根治：权威声明**双写**到包外账台（环境变量 VIRAL_EVO_WF_LEDGER 指定，
+    # 部署约定为成员不可写路径，与包外基线锚同构）。账台行带 HMAC 签名，
+    # check_gates 在账台模式下强制核对：账台有声明而 sidecar 缺失/不符 → FAIL。
+    # 未设置账台时维持存量兼容（测试不设账台，行为不变）。
+    ledger = os.environ.get("VIRAL_EVO_WF_LEDGER", "").strip()
+    if ledger:
+        try:
+            entry = dict(payload)
+            entry["ledger_sig"] = _tg.wf_sidecar_signature(
+                task_id, member_id, wf_norm) if _tg else ""
+            with open(Path(ledger).expanduser(), "a", encoding="utf-8") as lf:
+                lf.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except OSError as e:
+            log(f"⚠️  工作流声明账台写入失败（门禁账台模式将 fail-closed）: {e}")
     return str(out)
 
 

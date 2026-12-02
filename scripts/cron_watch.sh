@@ -22,6 +22,8 @@ RUN_DIR=""
 STATE_DIR=""
 TASK_ID="--all"
 PKG_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+INTERNAL_BODY=0     # R4.27：flock 内核锁持有者二次进入标志（内部专用）
+ALL_ARGS="$*"       # R4.27：参数循环会 shift 掉 $@，先存原始参数供 flock wrapper 透传
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -34,6 +36,7 @@ while [ $# -gt 0 ]; do
         --pkg-root)  PKG_ROOT="$2" ;;
       esac
       shift 2 ;;
+    --internal-body) INTERNAL_BODY=1; shift ;;  # 内部：flock 已持有，跳过锁段
     -h|--help)   sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "❌ 未知参数: $1" >&2; exit 3 ;;
   esac
@@ -48,42 +51,50 @@ if [ ! -f "$POLL" ]; then
 fi
 mkdir -p "$STATE_DIR" || { echo "❌ state_dir 不可创建" >&2; exit 3; }
 
-# 原子锁：noclobber 的 `>` 以 O_EXCL 建文件，cron 叠加时后者跳过。
-# 不用 mkdir 目录锁：实测 macOS 沙箱下 rmdir 返回 Operation not permitted，
-# 会留下死锁导致后续巡检永久跳过（v1.5.9 首轮测试实测抓到）。
-# R4.26（盲检 B🔴4，族②根治兑现）：R4.25 的锁是**空文件**，任何人预置/遗留
-# 一个空锁即「跳过本次 EXIT=0」——连 R4.25 新增的 manifest 语法非法
-# fail-closed 总闸都被绕过（有锁→EXIT=0；无锁→EXIT=3）。根因（信任边界）：
-# 锁存在即被当作「上一轮活跃」凭证，无法证明 PID 存活/新鲜。根治：锁写入
-# `PID TS`；遇存量锁时校验 PID 存活 + 时间戳新鲜（≤300s），二者皆真才跳过；
-# 陈旧/未知/畸形锁一律 fail-closed EXIT=3 并清理，绝不静默跳过巡检。
+# 内核 flock 锁（R4.27 盲检 A🔴5/B🔴2，族②真根治）：R4.26 用锁文件**内容**
+# `PID TS` 当「上一轮活跃」凭证，任何人写一个活进程 PID + 当前 ts 即伪造
+# 活锁、跳过巡检（连 manifest 语法非法 fail-closed 总闸都被绕过）。根因：
+# 锁状态存在**可被攻击者写入的文件内容**里（带内自报，非外部锚）。
+# 根治：改用内核 flock——锁的持有绑定内核 fd，进程退出由内核自动释放，
+# 文件内容不再是凭证（预置/伪造PID/篡改TS全部无效）。实现方式：本脚本
+# 正常入口用 Python fcntl.flock(LOCK_EX|LOCK_NB) 获取锁，成功则持锁期间
+# subprocess 调自身 `--internal-body`（fd 全程在父 Python 持有，巡检逻辑
+# 单次执行），获取失败（真有并发在跑）→ 正常跳过 EXIT=0。
+# `--internal-body` 是内部模式（跳过锁段直接跑巡检），不作为公开入口契约。
 LOCK="$STATE_DIR/.cron_watch.lock"
-LOCK_TTL=300
-if ! (set -o noclobber; printf '%s %s\n' "$$" "$(date +%s)" > "$LOCK") 2>/dev/null; then
-  # 锁已存在——解析 PID + TS 判定活跃性（不信任空壳/伪造形态）
-  _lock_line="$(head -n 1 "$LOCK" 2>/dev/null)"
-  _lock_pid="${_lock_line%% *}"
-  _lock_ts="${_lock_line##* }"
-  _now="$(date +%s)"
-  _live=0
-  case "$_lock_pid$_lock_ts" in
-    *[!0-9]*|"") _live=0 ;;  # 畸形/空 → 未知锁
-    *)
-      if kill -0 "$_lock_pid" 2>/dev/null && \
-         [ "$((_now - _lock_ts))" -ge 0 ] && [ "$((_now - _lock_ts))" -le "$LOCK_TTL" ]; then
-        _live=1
-      fi ;;
-  esac
-  if [ "$_live" -eq 1 ]; then
-    echo "⏭ 上一轮巡检仍在进行（PID ${_lock_pid}, $((_now - _lock_ts))s 前），跳过本次（锁: ${LOCK}）" >&2
-    exit 0
-  fi
-  # 陈旧/未知锁：清理后 fail-closed，不静默跳过（否则可永久停摆巡检）
-  rm -f "$LOCK" 2>/dev/null || true
-  echo "❌ 陈旧/未知巡检锁（内容: ${_lock_line:-<空>}）——已清理，拒绝静默跳过巡检（请重跑）（锁: ${LOCK}）" >&2
-  exit 3
+if [ "$INTERNAL_BODY" -eq 0 ]; then
+  # 参数经环境变量传入（heredoc 用 <<'PY' 禁止 shell 展开，不能靠 "$@" 内联）
+  CRON_LOCK="$LOCK" CRON_SCRIPT="$0" CRON_ARGS="$ALL_ARGS" python3 - <<'PY'
+import fcntl, os, shlex, subprocess, sys
+lock_path = os.environ["CRON_LOCK"]
+script = os.environ["CRON_SCRIPT"]
+args = shlex.split(os.environ.get("CRON_ARGS", ""))
+try:
+    fd = open(lock_path, "a+")
+    fcntl.flock(fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    print("⏭ 上一轮巡检仍持有内核锁，跳过本次", file=sys.stderr)
+    sys.exit(0)
+except OSError as e:
+    print(f"❌ 无法获取巡检内核锁: {e}", file=sys.stderr)
+    sys.exit(3)
+try:
+    rc = subprocess.run(["bash", script, "--internal-body", *args]).returncode
+finally:
+    try:
+        fcntl.flock(fd.fileno(), fcntl.LOCK_UN)
+    finally:
+        fd.close()
+    # 释放后清理锁文件（兼容既有「巡检结束锁不残留」契约断言；flock 本身
+    # 不依赖文件存在性，清理仅为目录整洁与向后兼容）。
+    try:
+        os.unlink(lock_path)
+    except OSError:
+        pass
+sys.exit(rc)
+PY
+  exit $?
 fi
-trap 'rm -f "$LOCK" 2>/dev/null || true' EXIT
 
 # 汇总活跃任务：优先 manifest 的 task_id；任务 ID 白名单防路径注入
 if [ "$TASK_ID" = "--all" ]; then

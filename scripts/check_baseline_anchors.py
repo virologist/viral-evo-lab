@@ -140,6 +140,15 @@ def check(anchors: Path, pkg_root: Path, allow_tag_only: bool = False) -> tuple[
     # 且刷新历史末条的 to_commit 不得与 HEAD 分叉。
     src = obj.get("source")
     head = _git_head(pkg_root)
+    # R4.27（盲检 B🔴3，族②真根治）：R4.26 的全部 source/commit 校验都挂在
+    # `if ... and head` 下——包根无 .git（head=None）时整段跳过，tag-only
+    # 锚 + 任意指纹刷绿 EXIT=0（删 .git 即降级为 tag-only 合法，信任边界
+    # 可被「移除 HEAD」打穿）。根治：HEAD 不可用 = 无法溯源 = 结构错误
+    # fail-closed，除非显式 fixture 开关 allow_tag_only（自包含测试无 git 场景）。
+    if not head and not allow_tag_only:
+        rep["structural_errors"].append(
+            "包根无 git HEAD，锚 commit 溯源无法验证（拒绝 tag-only 放行；"
+            "仅自包含 fixture 经 --i-acknowledge-fixture-no-head-commit 可豁免）")
     # R4.20（盲检 A🟠11）：原实现 `if isinstance(src, dict) and head:` 使
     # 「删掉整个 source 字段」直接跳过 commit 溯源校验——改锚刷绿只须删字段。
     # 锚 schema 明定 source 必填；git HEAD 可用时缺失即结构错误 EXIT=3。

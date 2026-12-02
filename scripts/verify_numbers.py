@@ -360,7 +360,13 @@ def prepare_numbers(text: str, min_digits: int = 2):
     #      千分位分组 `\d{1,3}(,\d{3})+` / 千分位带小数）→ 放行；
     #   ③ 否则 fail-closed。分隔符 run 无界、字符集无界（含 `,` `_` `/` 等）。
     # 正字对照：`n = 888` / `n = 1,234` / `n = 30.5` 均为合法单一 token → 放行。
-    _COMPOUND_ANY = r"(?<![A-Za-z])([nNpP])\s*[=:]\s*(\d+[^\d\s]+\d+)"
+    # R4.27（盲检 A🔴4/B🔴4，族③真根治）：R4.26 的 `_COMPOUND_ANY` 前缀
+    # 硬编码 `[nNpP]`，只覆盖 n/p 两种声明——dprime（`D′=30__5`）、pct
+    # （`20__58%`）的复合 token 仍被拆出合法片段洗白（提取侧 PATTERNS 有
+    # 5 类，守卫侧只认 2 类 = 实现口径漂移）。根治：复合 token 谓词提为
+    # **所有声明类型共用的单一事实源 `_DECL_SPEC`**——遍历每种声明的
+    # hint_re 定位声明起点，扫其后的数值跨度；出现「数字+无界分隔符 run+
+    # 数字」且整体非合法单一数值 token 即 fail-closed。不再按声明键名枚举。
     def _is_legal_number_token(tok: str) -> bool:
         # 合法单一数字：整数 / 小数 / 标准千分位（含千分位后的小数）
         if re.fullmatch(r"\d+(?:\.\d+)?", tok):
@@ -368,9 +374,18 @@ def prepare_numbers(text: str, min_digits: int = 2):
         if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", tok):
             return True
         return False
-    for _m in re.finditer(_COMPOUND_ANY, norm):
-        _tok = _m.group(2)
-        if not _is_legal_number_token(_tok):
+    _COMPOUND_VAL = re.compile(r"(?<![\d.])(\d+[^\d\s]+\d+)(?![\d.])")
+    # 声明信号：复合 token 前紧邻赋值/声明符（=[dD]′/CI[/n=/p=），或后紧邻 `%`
+    #（pct 类无键名，声明信号就是百分号本身）。两种语境覆盖 PATTERNS 全部
+    # 5 类声明，且由「声明信号 + 复合 token」语义判定，非按键名枚举。
+    _DECL_BEFORE = re.compile(r"(?:[=:]\s*|[dD][′']\s*[=:]\s*|CI\s*(?:[=:]\s*)?[\[（({]\s*)$", re.I)
+    for _m in _COMPOUND_VAL.finditer(norm):
+        _tok = _m.group(1)
+        if _is_legal_number_token(_tok):
+            continue
+        _before = norm[:_m.start(1)].rstrip()
+        _after = norm[_m.end(1):]
+        if _DECL_BEFORE.search(_before) or _after.lstrip().startswith("%"):
             return False, [], "数字声明值被合法分隔符劈开为复合 token"
     # 归一化后再查一次劈开（全角→ASCII 后可能出现新的相邻数字-符号结构）
     if has_split_number(norm) or has_broken_key_pattern(norm):
