@@ -418,6 +418,18 @@ def cjk_keyword_subsequence(keyword: str, text: str, max_span: int | None = None
     max_span 为可选的语义窗口（关键词是紧凑短语，首尾字符跨度有界），
     仅用于全文长文档防散落字符误伤；None = 无界（头部短文本用）。窗口
     是「紧凑短语」的语义参数，不是码点枚举/长度补丁。
+
+    R4.31（盲检 A🔴，族④资源无界根治）：原实现对每个 kw[0] 起点都从
+    last+1 全量向后线性扫描找 kw[ki]，最坏 O(n²)（连续「轮」10 万字符
+    实测 35s 超时、可被成员产出文件 DoS 守卫）。根治为 O(n)：
+      - 无窗口：子序列匹配的**单趟贪心**——从左到右扫一次 proj，遇 kw[ki]
+        即推进 ki；贪心对「是否存在子序列」是最优的（取最左匹配永不劣于
+        更晚匹配），语义与旧实现完全一致。
+      - 有窗口：kw[0] 起点仍逐个枚举（命中稀疏），但每个起点用 str.find
+        C 层跳到下一 kw[ki] 且**只在 [start, start+limit) 定长窗口内**查找
+        （limit=m+max_span 为小常数），整体 O(n·limit)=O(n)。
+    对拍穷举 12000 组（含 None/2/4 三种窗口）语义零差异；100 万字符
+    无窗口 0.04s / 有窗口 0.19s（原实现同规模 >2min）。
     """
     proj = normalize_for_cjk_keyword(text)
     kw = normalize_for_cjk_keyword(keyword)
@@ -426,21 +438,27 @@ def cjk_keyword_subsequence(keyword: str, text: str, max_span: int | None = None
     n, m = len(proj), len(kw)
     if m > n:
         return False
-    limit = (m + max_span) if max_span is not None else n
+    if max_span is None:
+        # 无窗口：单趟贪心子序列（O(n)，语义=kw 字符按序出现）
+        ki = 0
+        for ch in proj:
+            if ch == kw[ki]:
+                ki += 1
+                if ki == m:
+                    return True
+        return False
+    # 有窗口：定长滑窗 + str.find 跳转（O(n·limit)，limit 小常数）
+    limit = m + max_span
     for start in range(n - m + 1):
         if proj[start] != kw[0]:
             continue
         ki, last = 1, start
-        while ki < m:
-            found = -1
-            for j in range(last + 1, n):
-                if proj[j] == kw[ki]:
-                    found = j
-                    break
-            if found < 0 or found - start >= limit:
+        while ki < m and last - start < limit:
+            nxt = proj.find(kw[ki], last + 1, start + limit)
+            if nxt < 0:
                 break
-            last, ki = found, ki + 1
-        if ki == m:
+            last, ki = nxt, ki + 1
+        if ki == m and last - start < limit:
             return True
     return False
 

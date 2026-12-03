@@ -193,8 +193,13 @@ def head_hit_limit(f: Path, lines: int = 8) -> bool:
     # R4.30（盲检 A🔴，族①）：插入**常用区汉字**（轮的次耗尽）投影后仍全
     # CJK，精确子串「轮次耗尽」失配 → READY/0 fail-open。升级为子序列
     # 语义判据（单一事实源 cjk_keyword_subsequence）：关键词字符按序出现
-    # 即命中，任意插入字符不再隔断；撞限标注全文短文本不设跨度上限。
-    return cjk_keyword_subsequence(HIT_LIMIT_MARK, head)
+    # 即命中，任意插入字符不再隔断。
+    # R4.31（盲检 A🟠，poll 误伤回归 + 族④）：R4.30 不设跨度上限导致正常
+    # 长句的松散词序（"本轮查询次数统计及资源耗尽告警"）被误判撞限 EXIT=5
+    # fail-close。加 max_span=6——撞限标注是紧凑短语（实测插 1~6 个填充字
+    # 仍命中），正常长句散落的「轮…次…耗…尽」跨度 >6 不命中。实测 6 同时
+    # 拦全攻击态、放行两个正常文档、正字保持；8 会误伤。
+    return cjk_keyword_subsequence(HIT_LIMIT_MARK, head, max_span=6)
 
 
 def main() -> int:

@@ -2436,6 +2436,26 @@ def test_poll_hitlimit_and_manifest() -> None:
             rc, out = run("--expected", "literature-scout")
             assert rc == 5 and "撞限" in out, \
                 f"R4.30 {label} 隔断撞限须 EXIT=5，实为 rc={rc}: {out[-200:]}"
+        # R4.31（盲检 A🟠，poll 误伤回归）：R4.30 无窗口使正常长句松散词序
+        # （轮…次…耗…尽跨度 >6）被误判撞限。max_span=6 须放行这类正常文档。
+        for label, txt in (("资源耗尽告警", "本轮查询次数统计及资源耗尽告警属于通用机制说明"),
+                           ("穷尽样本", "本轮流程依次记录耗时，最终穷尽样本")):
+            (d / "T-P__literature-scout.md").write_text(
+                f"{txt}\n# p\n", encoding="utf-8")
+            rc, out = run("--expected", "literature-scout")
+            assert rc == 0, \
+                f"R4.31 {label} 正常长句不得误判撞限，实为 rc={rc}: {out[-200:]}"
+        # R4.31（盲检 A🔴，族④资源无界）：连续重复首字 10 万字符须线性时间完成，
+        # 不得触发 O(n²) 超时。timeout=30 作硬上界（正常实现 <1s）。
+        import time as _t31
+        (d / "T-P__literature-scout.md").write_text("轮" * 100000 + "\n", encoding="utf-8")
+        _t0 = _t31.monotonic()
+        _p31 = subprocess.run(
+            [sys.executable, str(poll), str(d), "T-P", "--expected", "literature-scout"],
+            capture_output=True, text=True, timeout=30)
+        _el = _t31.monotonic() - _t0
+        assert _p31.returncode == 0 and _el < 20, \
+            f"R4.31 10 万字符线性扫描须 <20s 且 READY，实为 rc={_p31.returncode} / {_el:.1f}s"
         # 正常文件 → READY
         (d / "T-P__literature-scout.md").write_text("# 正常产出\n", encoding="utf-8")
         rc, _ = run("--expected", "literature-scout")
