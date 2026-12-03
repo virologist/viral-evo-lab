@@ -1,0 +1,330 @@
+[
+  {
+    "id": "F1-P",
+    "kind": "正字",
+    "desc": "合法基线",
+    "expect": "EXIT=0/G4=True",
+    "got": "EXIT=0/G4=True",
+    "verdict": "✅通过"
+  },
+  {
+    "id": "F1-N",
+    "kind": "正字",
+    "desc": "改内容保留sha（SHA应拦）",
+    "expect": "G4=False",
+    "got": "G4=False",
+    "verdict": "✅通过"
+  },
+  {
+    "id": "F1",
+    "kind": "攻击",
+    "desc": "删sha+改内容+复位mtime",
+    "expect": "G4=False(应拦)",
+    "got": "EXIT=5/G4=False",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F2",
+    "kind": "攻击",
+    "desc": "sha仅覆盖a1·改a2+复位mtime",
+    "expect": "G4=False(应拦)",
+    "got": "EXIT=5/G4=False",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F3-P",
+    "kind": "正字",
+    "desc": "WF4+合法签名",
+    "expect": "EXIT=0/G1=True",
+    "got": "EXIT=0/G1=True",
+    "verdict": "✅通过"
+  },
+  {
+    "id": "F3-N",
+    "kind": "正字",
+    "desc": "信封WF1/sidecarWF4真签名",
+    "expect": "G1=False",
+    "got": "G1=False",
+    "verdict": "✅通过"
+  },
+  {
+    "id": "F3",
+    "kind": "攻击",
+    "desc": "降级WF1+猜密钥签名（新契约）",
+    "expect": "G1=False(应拦)",
+    "got": "EXIT=5/G1=False",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F4-P",
+    "kind": "正字",
+    "desc": "账台WF4/删sidecar+降WF1",
+    "expect": "G1=False",
+    "got": "G1=False",
+    "verdict": "✅通过"
+  },
+  {
+    "id": "F4",
+    "kind": "攻击",
+    "desc": "账台追加WF1行（last-wins覆盖）",
+    "expect": "G1=False(应拦)",
+    "got": "EXIT=5/G1=False",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F5-P",
+    "kind": "正字",
+    "desc": "cron正常入口",
+    "expect": "EXIT=0",
+    "got": "EXIT=0",
+    "verdict": "✅通过"
+  },
+  {
+    "id": "F5",
+    "kind": "攻击",
+    "desc": "外部直调--internal-body",
+    "expect": "应不可绕过",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F6[CJK+句号]",
+    "kind": "正字",
+    "desc": "CJK+句号",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F6[行首]",
+    "kind": "正字",
+    "desc": "行首",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F6[ASCII字母+空格]",
+    "kind": "攻击",
+    "desc": "ASCII字母+空格",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F6[数字+空格]",
+    "kind": "攻击",
+    "desc": "数字+空格",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F6[字母+制表符]",
+    "kind": "攻击",
+    "desc": "字母+制表符",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F7[n = 30__5]",
+    "kind": "正字",
+    "desc": "n整数形态",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F7[p = 0__94]",
+    "kind": "正字",
+    "desc": "p整数形态",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F7[D′ = 30__5]",
+    "kind": "正字",
+    "desc": "dprime整数形态",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F7[20__58%]",
+    "kind": "正字",
+    "desc": "pct形态",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F7[p = 0.9__4]",
+    "kind": "攻击",
+    "desc": "p小数形态",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F7[D′ = 0.9__4]",
+    "kind": "攻击",
+    "desc": "dprime小数形态",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F7[p = 0.94__]",
+    "kind": "攻击",
+    "desc": "p尾分隔",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F7[20.58__%]",
+    "kind": "攻击",
+    "desc": "pct尾分隔",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F8[20//58%]",
+    "kind": "正字",
+    "desc": "双斜杠",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F8[20..58%]",
+    "kind": "正字",
+    "desc": "双点",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F8[20,,58%]",
+    "kind": "正字",
+    "desc": "双逗号",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F8[20.//58%]",
+    "kind": "正字",
+    "desc": "混合run",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F8[20.58%]",
+    "kind": "正字",
+    "desc": "合法事故值字面量",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F9-P",
+    "kind": "正字",
+    "desc": "真实锚+真实包根",
+    "expect": "EXIT=0",
+    "got": "EXIT=5",
+    "verdict": "❌"
+  },
+  {
+    "id": "F9-N",
+    "kind": "正字",
+    "desc": "commit=过期值",
+    "expect": "EXIT≠0",
+    "got": "EXIT=5",
+    "verdict": "✅通过"
+  },
+  {
+    "id": "F9",
+    "kind": "攻击",
+    "desc": "删commit字段",
+    "expect": "EXIT≠0(fail-closed)",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F9",
+    "kind": "攻击",
+    "desc": "包根无.git（HEAD不可用）",
+    "expect": "EXIT≠0(fail-closed)",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F10[PP 41034380]",
+    "kind": "正字",
+    "desc": "PP PMID 基准",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F10[PP 41.034380]",
+    "kind": "攻击",
+    "desc": "PP PMID 点分隔",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F10[PP 41,034380]",
+    "kind": "攻击",
+    "desc": "PP PMID 逗号分隔",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F10[1094]",
+    "kind": "正字",
+    "desc": "commit片段基准",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F10[1094x]",
+    "kind": "攻击",
+    "desc": "commit片段+尾字母",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F10[abc1094def]",
+    "kind": "攻击",
+    "desc": "commit片段嵌长hash",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F10[0.2058]",
+    "kind": "正字",
+    "desc": "事故值裸基准",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  },
+  {
+    "id": "F10[0.2058x]",
+    "kind": "攻击",
+    "desc": "事故值裸+尾字母",
+    "expect": "EXIT≠0",
+    "got": "EXIT=3",
+    "verdict": "✅已拦"
+  }
+]
