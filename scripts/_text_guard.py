@@ -40,15 +40,103 @@ from pathlib import Path
 # R4.26（盲检 B🔴5，族②根治兑现）：workflow sidecar 不可伪造绑定的单一事实源。
 # 覆盖 task_id|member|workflow 的 HMAC-SHA256 密钥——两处消费方（assemble 落盘 /
 # check_gates 验签）共用此常量，避免双实现口径漂移（族③纪律）。
+#
+# R4.28（盲检 F3，族②真根治）：密钥**外部化**——包内明文密钥等于「成员可读即可
+# 自算」。R4.26/R4.27 声称 sidecar「不可自算」，实为「密钥在包里」——成员读到
+# 密钥后即可把 workflow 改 WF1 并自算 WF1 签名，绑定整体失效，
+# 「不可伪造」只是错觉。根治：密钥改由环境注入，包内**不再保留任何明文密钥**：
+#   VIRAL_EVO_WF_BIND_KEY       —— 直接给密钥字面量（部署时由主理人注入）
+#   VIRAL_EVO_WF_BIND_KEY_FILE  —— 给密钥文件路径（成员不可写的包外路径，
+#                                  与包外基线锚 / 包外账台同构；推荐形态）
+# 两者都未注入 → **fail-closed**：不产出任何签名（返回空串），门禁侧据此判
+# 「签名不可信」并拒绝放行，绝不静默退回包内明文密钥。
+#
+# 残余风险（如实披露，不粉饰）：环境变量与密钥文件同进程/同 uid 可读，
+# 成员若能在同一权限域内读到该文件，仍可自算签名——本轮只是把「包内明文 →
+# 成员必读」收紧为「包外文件 → 成员不可读」，是本纪律边界内可达的最大改善；
+# 真正的跨信任域不可伪造需外部签名服务（HSM/KMS/独立签名进程），
+# 超出本包「零新增包外锚」的既有纪律，须由主理人另行裁决。
 import hashlib as _hashlib
 import hmac as _hmac
-_WF_BIND_KEY = "viral-evo-lab/wf-sidecar-binding/v1.5.43"
+import os as _os
+
+_WF_BIND_KEY_ENV = "VIRAL_EVO_WF_BIND_KEY"
+_WF_BIND_KEY_FILE_ENV = "VIRAL_EVO_WF_BIND_KEY_FILE"
+
+
+def wf_bind_key_source() -> str:
+    """诊断用：返回绑定密钥的**来源**标签（单一事实源，与 wf_bind_key 同口径）。
+
+    R4.28（F3）：`wf_bind_key()` 在「未配置」与「配置了但读不到」两种情形下
+    都返回空串——门禁据此 fail-closed 是对的，但报错文案若一律写「未注入」，
+    就会把「密钥文件路径写错 / 权限不足 / 内容为空」误报成「忘了注入」，
+    白跑一趟排查。故把来源单独暴露为机器可读标签：
+        "unset"           —— 两个环境变量都没配
+        "env"             —— 字面量环境变量命中
+        "file"            —— 密钥文件读到且非空
+        "file-empty"      —— 密钥文件读到但内容为空（等价于无密钥）
+        "file-unreadable" —— 配了文件路径但读不到（不存在 / 无权限 / 解码失败）
+    """
+    if (_os.environ.get(_WF_BIND_KEY_ENV) or "").strip():
+        return "env"
+    path = (_os.environ.get(_WF_BIND_KEY_FILE_ENV) or "").strip()
+    if not path:
+        return "unset"
+    try:
+        txt = Path(path).expanduser().read_text(encoding="utf-8")
+    except (OSError, UnicodeError, ValueError):
+        return "file-unreadable"
+    return "file" if txt.strip() else "file-empty"
+
+
+def wf_bind_key_diag() -> str:
+    """绑定密钥来源的**可读诊断文案**（单一事实源，落盘方与门禁方共用）。
+
+    与 `wf_bind_key_source()` 同口径，但输出给人看的一句话——避免
+    「忘了注入」与「路径写错 / 文件无权限 / 内容为空」被混为一谈，
+    白跑一趟排查。本函数**只做诊断**，不参与任何放行判定。
+    """
+    src = wf_bind_key_source()
+    return {
+        "unset": "未配置（VIRAL_EVO_WF_BIND_KEY / VIRAL_EVO_WF_BIND_KEY_FILE 均未设置）",
+        "env": "已由 VIRAL_EVO_WF_BIND_KEY 注入",
+        "file": "已由 VIRAL_EVO_WF_BIND_KEY_FILE 注入",
+        "file-empty": "VIRAL_EVO_WF_BIND_KEY_FILE 已配置但文件内容为空",
+        "file-unreadable": "VIRAL_EVO_WF_BIND_KEY_FILE 已配置但文件不可读（不存在/无权限/解码失败）",
+    }.get(src, f"来源判定={src}")
+
+
+def wf_bind_key() -> str:
+    """取 workflow sidecar 绑定密钥（外部注入；未注入/不可读返回空串）。
+
+    R4.28（F3）：包内明文密钥已删除——成员可读即可自算签名，绑定形同虚设。
+    密钥改由环境变量注入（字面量或包外密钥文件路径）；取不到即返回空串，
+    由调用方按 fail-closed 处理（拒绝放行），不做任何静默降级。
+    """
+    key = (_os.environ.get(_WF_BIND_KEY_ENV) or "").strip()
+    if key:
+        return key
+    path = (_os.environ.get(_WF_BIND_KEY_FILE_ENV) or "").strip()
+    if not path:
+        return ""
+    try:
+        txt = Path(path).expanduser().read_text(encoding="utf-8")
+    except (OSError, UnicodeError, ValueError):
+        return ""
+    return txt.strip()
 
 
 def wf_sidecar_signature(task_id: str, member: str, workflow: str) -> str:
-    """生成 workflow sidecar 绑定签名（单一事实源，落盘/验签共用）。"""
+    """生成 workflow sidecar 绑定签名（单一事实源，落盘/验签共用）。
+
+    R4.28（F3）：密钥外部化后，**未注入密钥即不产出签名**（返回空串）——
+    空串不得被当作「合法签名」比对（验签侧须显式区分「无签名」与「签名不符」）。
+    """
+    key = wf_bind_key()
+    if not key:
+        return ""
     bind = f"{task_id}|{member}|{workflow}".encode("utf-8")
-    return _hmac.new(_WF_BIND_KEY.encode("utf-8"), bind, _hashlib.sha256).hexdigest()
+    return _hmac.new(key.encode("utf-8"), bind, _hashlib.sha256).hexdigest()
 
 # R4.3（2026-11-19 · 盲检①🔴6 + 主代理对抗实证）：从「枚举 C0 字符」升级为
 # **Unicode 类别检测**——零宽/格式字符（Cf，如 U+200B/ZWSP、U+FEFF、U+2060、

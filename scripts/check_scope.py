@@ -101,10 +101,25 @@ PATTERNS = [
     # 根治（无界语义判据）：事故 backup 命名的稳定特征 = `pre-` + 任意名
     # （非空白）+ 数字日期尾缀；名字段不再枚举字符集，用 `\S*` 无界覆盖
     # 中文/任意脚本/符号名。合法裸 `pre-backup`（无日期尾缀）不命中。
-    re.compile(r"(?<![A-Za-z0-9_])pre-\S*\d"),
-    re.compile(r"1094(?![0-9A-Za-z])"),                                        # commit hash 片段
+    # R4.28（盲检 F6，族①真根治）：前邻依赖是**归一化合并副作用**——
+    # normalize_for_matching 会剥除 ASCII 空白 → `a pre-backup-2024` 归一为
+    # `apre-backup-2024` → 负向前瞻判「前邻是字母」→ 模式永不命中 → clean/0。
+    # R4.25/R4.26/R4.27 三轮都声称「无界前邻」，实为「前邻投影有界」——
+    # 只要判据依赖「前邻必须是某个非字母数字字符」，归一化合并就会把它吃掉。
+    # 根治：**不再要求任何前邻**——事故 backup 命名的稳定特征是
+    # `pre-` + 任意名 + 数字尾缀，命中判据只看这一段本身。
+    # 合法裸 `pre-backup`（技术术语、无数字尾缀）仍不命中，零误伤。
+    # 与 `\.pre-` 互补（后者仍拦无日期尾缀的 `.pre-xxx` 命名）。
+    re.compile(r"pre-\S*\d"),
+    # R4.28（盲检 F10，族①真根治）：事故值 / commit 片段的**边界判据**由
+    # 「非数字非字母」改为「非数字」。旧判据 `(?![0-9A-Za-z])` 显式排除尾随
+    # 字母 → `1094x` / `abc1094def` / `0.2058x` 整体绕过（commit hash 片段
+    # 本就嵌在更长 hash 中，尾随字母是常态而非「非数字边界」）。
+    # 改为「非数字」后：字母尾随照拦，而 `10945`（数字延续）仍不命中——
+    # 与旧判据在数字侧完全同口径，只放开了字母侧（那正是漏检面）。
+    re.compile(r"1094(?!\d)"),                                                  # commit hash 片段
     re.compile(r"20\.58%"),                                      # 事故具体错误值
-    re.compile(r"0\.2058(?![0-9A-Za-z])"),                                    # 事故具体错误值（裸数字）
+    re.compile(r"0\.2058(?!\d)"),                                              # 事故具体错误值（裸数字）
     re.compile(r"\[39,40\]|\[40,39\]"),                          # 事故草稿引用号冲突
     re.compile(r"v6\.6\s*草稿"),                                 # 事故草稿状态
     re.compile(r"d211094"),                                      # 事故 commit
@@ -118,6 +133,45 @@ PATTERNS = [
     re.compile(r"mapping.*error.*G140"),                        # 事故类别（英文）
     re.compile(r"NetNglyc.*错|NG.*错误"),                        # 工具结果错
 ]
+
+# R4.28（盲检 F10，族①真根治）：PPID 的**纯数字 token 归一 + 子串命中**。
+# 根因：`PP\s*41034380` 是精确字面量，只容忍**空白**分隔 → `PP 41.034380`
+# （点分隔）/ `PP41.034380` 整体绕过；既有「数字间分隔符投影」管线把
+# **单个** `.` 保留为小数点（合法语义），点分隔 PPID 因此仍失配。
+# 根治：定位 PP 标记 → 取其后的「数字/分隔符」片段 → 把该片段**归一为纯数字
+# token**（剥除全部非数字分隔符）→ 对纯数字 token 做子串命中。与
+# 「commit hash 片段本就嵌在更长 hash 中」的语义同构，且不限分隔符种类
+# （点/逗号/顿号/斜杠/下划线…一律视为同一 PMID 的分隔写法）。
+# R4.28 复核（主代理独立复现）：原 `(?![A-Za-z0-9])` 把 `PP41.034380`
+# （PP 与数字紧邻、无空白）排除在外——真实事故文本常写成 `PP41034380`
+# （既有 PATTERNS 已覆盖该形态），但点分隔的紧凑写法 `PP41.034380` 因前邻
+# 判据漏掉。语义修正：标记后允许紧邻数字（数字本就是 PMID 的一部分），
+# 只排除字母/下划线（避免 `APP41034380` 之类更长标识符被误命中）。
+# 左边界同理：`APP41034380` 的 PP 是更长标识符 APP 的子串，不构成独立标记；
+# 只排除 ASCII 字母/数字/下划线紧邻（CJK 紧邻视为独立标记，与 PATTERNS 同口径）。
+_PPID_MARK = re.compile(r"(?<![A-Za-z0-9_])PP(?![A-Za-z_])")
+_PPID_DIGITS = "41034380"
+
+
+def _ppid_hit(text: str) -> bool:
+    """PPID 是否出现在 text 中（点/逗号/空白等分隔写法视作同一 PMID）。
+
+    实现为「定位标记 → 取片段 → 片段归一为纯数字 token → 子串命中」，
+    不做全文本投影（避免把无关正文压成数字造成误伤，也不引入回溯正则的
+    灾难性回溯面）。
+    """
+    for m in _PPID_MARK.finditer(text):
+        j = m.end()
+        while j < len(text) and text[j].isspace():
+            j += 1
+        k = j
+        while k < len(text) and (text[k].isdigit() or
+                                 (not text[k].isspace() and not text[k].isalpha())):
+            k += 1
+        digits = "".join(ch for ch in text[j:k] if ch.isdigit())
+        if _PPID_DIGITS in digits:
+            return True
+    return False
 
 
 def check_file(p: Path) -> list:
@@ -249,6 +303,16 @@ def check_file(p: Path) -> list:
             if pat.search(strip_norm):
                 hits.append((-1, pat.pattern, strip_norm.strip()[:80]))
                 seen_pats.add(pat.pattern)
+    # R4.28（盲检 F10，族①真根治 · 调用点补齐）：上面定义的 `_ppid_hit()`
+    # 是纯数字 token 归一的语义判据（点/逗号/空白等分隔写法视作同一 PMID），
+    # 但上一批施工只落了函数定义、**未接入 check_file 判定链** → 死代码，
+    # `PP 41.034380` 仍 clean/0。根因：判据实现与判据消费脱节（同族③纪律的
+    # 「生产者存在但消费者缺席」——与 L3 的 workflow 字段死代码同构）。
+    # 根治：在全文归一化扫描之后追加语义判定调用，与正则命中同通道记账。
+    # 注意：必须在**原文 text**上判（不是 compact/strip 投影），因为投影已把
+    # 点分隔保留或剥离，语义判据自身负责归一，不依赖投影结果。
+    if _ppid_hit(text):
+        hits.append((-1, r"PP\s*41034380 (语义归一)", text.strip()[:80]))
     return hits
 
 

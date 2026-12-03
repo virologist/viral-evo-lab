@@ -582,17 +582,43 @@ def _write_workflow_sidecar(run_dir: str | None, task_id: str | None,
     语义判定归 check_gates.py 的 normalize_workflow（单一事实源）。
 
     返回 sidecar 路径；未落盘条件（无 run_dir / 无 task_id / 无 workflow）返回空串。
+
+    R4.28（F3/F4）部署契约（主理人必读，否则防线会静默失效）：
+      ① 必须注入绑定密钥：VIRAL_EVO_WF_BIND_KEY（字面量）或
+         VIRAL_EVO_WF_BIND_KEY_FILE（**包外、成员不可读**的文件路径，推荐形态）。
+         未注入 → 本函数落「正式壳 + 空签名」→ 门禁按 fail-closed 判 G1 FAIL
+         （**不会**静默退回无签名放行）。密钥不进包 = 成员读不到 = 算不出签名。
+      ② 建议同时设置 VIRAL_EVO_WF_LEDGER（**包外、成员不可写**的账台路径）。
+         账台是「成员连密钥也拿到时」的唯一兜底：sidecar 签名挡不住持钥伪造，
+         账台的「首条生效 + 内部矛盾即 FAIL」能挡住（成员改不动账台）。
+         未设账台 → 仅 sidecar 一道防线（历史兼容路径，不阻断存量产出）。
+      ③ 账台按**成员逐次下发**会追加多行；同 task 不同 member 的多行按当前
+         规格判「账台内部矛盾」（见 check_gates.load_workflow_ledger 注释的
+         残余风险 2 与处置选项）——多成员分派前请先裁决该语义。
     """
     if not (run_dir and task_id and workflow):
         return ""
     wf_norm = " ".join(workflow.split())   # 折叠内部多余空白
     # R4.26（盲检 B🔴5，族②根治兑现·防「改写 sidecar」）：sidecar 与成员产出
     # 同处可写 run_dir，成员把 WF4 改成 WF1 即丢掉锚定义务。加 HMAC 绑定
-    # （覆盖 task_id/member/workflow），门禁失配即 fail-closed。密钥为包内
-    # 常量——成员只读 JSON 字段不重算签名即被拦；成员逆向包脚本重算属更
-    # 高威胁模型，如实披露（真正不可伪造需包外私钥，超出本包零新增锚纪律）。
+    # （覆盖 task_id/member/workflow），门禁失配即 fail-closed。
+    # R4.28（盲检 F3，族②真根治）：绑定密钥**外部化**（VIRAL_EVO_WF_BIND_KEY /
+    # _FILE），包内不再保留明文密钥——R4.26/R4.27 声称的「不可自算」实为
+    # 「密钥在包里」，成员读到即可自算 WF1 签名，绑定形同虚设。
+    # 未注入密钥时 wf_sidecar_signature 返回空串 → 本函数**照常落盘**
+    # （正式壳 + 空签名），而不是不落盘：门禁读到「正式 sidecar 缺有效
+    # signature」即 fail-closed（G1 FAIL）；若改走「不落盘」，sidecar 缺失
+    # 会被判成存量链路 → 退回「只信信封」，成员自报 workflow 反而能降级
+    # 规避锚定——**不落盘比落空签名更危险**。此处显式告警，不静默降级。
     _tg = _load_text_guard()
     _sig = _tg.wf_sidecar_signature(task_id, member_id, wf_norm) if _tg else ""
+    if not _sig:
+        # 诊断措辞与门禁侧共用同一单一事实源（_text_guard.wf_bind_key_diag）——
+        # 「忘了注入」与「路径写错/文件无权限」是两回事，不能混报。
+        _diag = (_tg.wf_bind_key_diag() if _tg else "验签设施 _text_guard 不可用")
+        log("⚠️  工作流绑定密钥不可用"
+            f"（{_diag}）——sidecar 无签名，门禁将 fail-closed"
+            "（请主理人注入绑定密钥后重新下发）")
     payload = {
         "task_id": task_id,
         "member": member_id,
@@ -612,6 +638,9 @@ def _write_workflow_sidecar(run_dir: str | None, task_id: str | None,
     # 部署约定为成员不可写路径，与包外基线锚同构）。账台行带 HMAC 签名，
     # check_gates 在账台模式下强制核对：账台有声明而 sidecar 缺失/不符 → FAIL。
     # 未设置账台时维持存量兼容（测试不设账台，行为不变）。
+    # R4.28（F3）：账台签名与 sidecar 签名同源（同一注入密钥）；未注入密钥时
+    # 账台行的 ledger_sig 为空 → 门禁判 LEDGER_KEY_MISSING（无法验签）→
+    # fail-closed，与 sidecar 通道同理。
     ledger = os.environ.get("VIRAL_EVO_WF_LEDGER", "").strip()
     if ledger:
         try:

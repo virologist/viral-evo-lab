@@ -19,6 +19,9 @@ check_gates.py —— 团队级脚本化门禁（D2/M3 修复 · 2026-10-15）
                   且 verdict≠PASS 时判 FAIL（C4：--gate 阻断信号传导）；
                   L3（2026-11-09）：消费 <task-id>__waivers.json 人工放行——
                   须 value+reason+authorized_by 三项齐全且覆盖全部未溯源数字
+                  R4.28（F1/F2）：artifact_sha256 **缺一即 FAIL**（不再退回 mtime
+                  判定）；sha_map 须集合相等覆盖全部被检产物；存量无 sha 的 oc
+                  须显式 --i-acknowledge-legacy-oc-no-sha 才放行
     G5 审判留痕   checklist.json 已生成（T0/T1 的落盘凭证）
     G6 抽查留痕   spawn_manifest.jsonl 含 ≥2 条 lead 的 evidence_check
                   （file:行号 + 原文摘录 + reason）；ADR-002 裁决：**默认不强制**，
@@ -178,6 +181,20 @@ def workflow_class(wf_raw) -> str:
     return "analysis" if normalize_workflow(wf_raw) == "WF4" else "other"
 
 
+def _bind_key_diag(tg) -> str:
+    """绑定密钥来源的可读诊断（单一事实源：_text_guard.wf_bind_key_diag）。
+
+    R4.28（F3）：`wf_bind_key()` 只回「有/无」，无法区分「忘了注入」与
+    「路径写错 / 文件无权限 / 内容为空」——报错文案若一律写「未注入」，
+    主理人会按错误方向排查。诊断措辞下沉到 _text_guard，落盘方
+    （assemble_spawn_prompt）与门禁方（此处）共用同一句，避免两处漂移。
+    """
+    try:
+        return tg.wf_bind_key_diag()
+    except Exception:  # noqa: BLE001 —— 诊断本身失败不得影响 fail-closed 结论
+        return "来源判定=unknown"
+
+
 def load_workflow_ledger(task_id: str) -> tuple[dict | None, str]:
     """R4.27（盲检 A🔴2，族②真根治）：读包外工作流声明账台中该 task 的权威声明。
 
@@ -185,6 +202,27 @@ def load_workflow_ledger(task_id: str) -> tuple[dict | None, str]:
     返回 (声明对象|None, 错误说明)。未设置账台 → (None, "") = 存量模式。
     账台有该 task 声明但签名失配 → 错误说明（G1 FAIL）；账台无该 task →
     (None, "TASK_NOT_IN_LEDGER") 供调用方 fail-closed（账台模式下未登记即未授权）。
+
+    R4.28（盲检 F4，族②真根治）：**首条生效（first-wins）+ 账台内部矛盾即 FAIL**。
+    根因：原实现取该 task 的**最后一行**（last-wins）——账台虽约定成员不可写，
+    但 last-wins 语义使「追加一行」即可覆盖主理人的权威声明（成员能追加、
+    或路径权限配置有误时即被覆盖）；且追加行若签名合法，语义上无法区分
+    「主理人声明」与「成员追加」。根治：① 只认该 task 的**首条**声明为权威；
+    ② 后续同 task 行若与首条不一致（workflow/member 任一不同）→ 判账台内部
+    矛盾 → fail-closed；③ 后续同 task 行与首条一致 → 视为重复登记，忽略。
+    残余风险如实披露：成员若能**在首条之前插入**一行仍可劫持声明——彻底堵住
+    需账台带序号/链式签名（插入行可检测）；本轮按任务书允许的
+    「至少做到 first-wins + 矛盾即 FAIL」实现。
+
+    残余风险 2（如实披露 · 操作后果，非缺陷但须主理人知悉）：矛盾判据比较
+    **member** 字段（任务书指定语义），而 assemble_spawn_prompt.py 是**按成员
+    逐次下发**（每次调用追加一行账台）——故「同一 task 分派给 N 个成员」会产出
+    N 行 member 各不相同的账台行，按本规则即判「账台内部矛盾」→ G1 FAIL。
+    方向上是 fail-closed（宁可拦下也不放行被改写的声明），但对多成员分派属
+    **假阳性**。处置选项（待主理人裁决，本轮不擅自改判据）：
+      ① 账台按 (task_id, member) 分槽，槽内首条生效、槽间 workflow 必须一致；
+      ② 矛盾判据只比 workflow、不比 member；
+      ③ 主理人按 task 只下发一次（单成员单行）后再手工追加其余行。
     """
     import os as _os
     ledger = _os.environ.get("VIRAL_EVO_WF_LEDGER", "").strip()
@@ -193,25 +231,49 @@ def load_workflow_ledger(task_id: str) -> tuple[dict | None, str]:
     p = Path(ledger).expanduser()
     if not p.is_file():
         return None, "LEDGER_MISSING"
-    last = None
+    first = None
     try:
         for line in p.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
             obj = json.loads(line)
             if isinstance(obj, dict) and obj.get("task_id") == task_id:
-                last = obj
+                if first is None:
+                    first = obj
+                else:
+                    # R4.28（F4）：后续同 task 行与首条不一致 = 账台内部矛盾
+                    # （成员追加覆盖 / 路径权限配置有误）——账台不可信，fail-closed。
+                    if (str(first.get("workflow") or "") != str(obj.get("workflow") or "")
+                            or str(first.get("member") or "") != str(obj.get("member") or "")):
+                        return None, ("LEDGER_CONFLICT: 同一 task 存在不一致的声明行"
+                                      "（首条生效语义被破坏，疑成员追加覆盖）")
     except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError) as e:
         return None, f"LEDGER_UNREADABLE: {type(e).__name__}"
-    if last is None:
+    if first is None:
         return None, "TASK_NOT_IN_LEDGER"
-    tg = _load_text_guard()
+    # R4.28（F3）：验签设施（_text_guard）加载失败时**不得让异常一路冒泡**——
+    # 门禁在 G1 起点崩掉 = 六个门全失效（gates.json 不落盘、退出码失去契约），
+    # 比判 FAIL 更危险。改为显式 fail-closed；且**报错文案与「签名失配」分开**
+    # （否则主理人只会去查账台内容，而真因是包内模块损坏/缺失）。
+    try:
+        tg = _load_text_guard()
+    except Exception as e:  # noqa: BLE001 —— 任何加载异常一律 fail-closed
+        return None, (f"LEDGER_GUARD_UNAVAILABLE: 验签设施 _text_guard 加载失败"
+                      f"（{type(e).__name__}: {e}）——无法核验账台签名，拒绝放行")
+    if tg is None:
+        return None, ("LEDGER_GUARD_UNAVAILABLE: 验签设施 _text_guard 不可用"
+                      "——无法核验账台签名，拒绝放行")
+    # R4.28（F3）：绑定密钥外部化后，包外账台在**未注入密钥**时无法验签——
+    # 此时不得把「验不出」降级为「放行」，须显式报「密钥未注入」。
+    if not tg.wf_bind_key():
+        return None, ("LEDGER_KEY_MISSING: workflow 绑定密钥不可用"
+                      f"（{_bind_key_diag(tg)}）——无法验签，拒绝放行")
     expect = tg.wf_sidecar_signature(
-        str(last.get("task_id") or ""), str(last.get("member") or ""),
-        str(last.get("workflow") or "")) if tg else ""
-    if not expect or last.get("ledger_sig") != expect:
+        str(first.get("task_id") or ""), str(first.get("member") or ""),
+        str(first.get("workflow") or ""))
+    if not expect or first.get("ledger_sig") != expect:
         return None, "LEDGER_SIG_MISMATCH"
-    return last, ""
+    return first, ""
 
 
 def load_workflow_sidecar(run_dir: Path, task_id: str) -> tuple[dict | None, str]:
@@ -221,6 +283,16 @@ def load_workflow_sidecar(run_dir: Path, task_id: str) -> tuple[dict | None, str
         <run-dir>/<task_id>__workflow.json
     返回 (对象|None, 错误说明)。sidecar 缺失返回 (None, "")（非错误——
     存量链路无 sidecar，须退回「只信信封」旧行为，不得误阻断存量产出）。
+
+    R4.28（F3，族②真根治）：绑定密钥**外部化**（VIRAL_EVO_WF_BIND_KEY /
+    _FILE）——包内明文密钥已删，否则成员读到即可自算签名、绑定形同虚设。
+    本函数的三条口径：
+      ① sidecar 文件**不存在** = 存量链路 → 只信信封（不误阻断存量产出）；
+      ② sidecar 文件**存在且携带声明内容**（workflow / signature /
+         declared_by|source）→ 判「成员自造声明」：必须自带核心三字段 +
+         可验签签名，否则 fail-closed（不再有「裸壳 = 存量」的绕过口）；
+      ③ 密钥未注入 → 「无法验签」独立通道（与「签名失配」分开的可读原因），
+         结论同为 G1 FAIL——绝不把「验不出」当成「通过」。
     """
     p = run_dir / f"{task_id}__workflow.json"
     if not p.is_file():
@@ -238,7 +310,9 @@ def load_workflow_sidecar(run_dir: Path, task_id: str) -> tuple[dict | None, str
     # 覆盖 task_id|member|workflow。成员把 WF4 改成 WF1 但无法重算 HMAC →
     # 失配 → G1 FAIL（sidecar 解析失败通道）。无 signature 字段的存量链路
     # 维持兼容（不误阻断历史产出）；真正的不可伪造需包外私钥，如实披露。
-    sig = obj.get("signature")
+    _sig = obj.get("signature")
+    _sig_present = "signature" in obj
+    _sig_usable = isinstance(_sig, str) and _sig.strip() != ""
     # R4.27（盲检 A🔴1/B🔴1，族②真根治）：R4.26 的 `_is_formal` 靠
     # `declared_by`/`source` **自报标记**判断正式性——成员把 workflow 改
     # WF1 后顺手删掉 signature+declared_by+source 三字段即退回「裸 sidecar
@@ -249,19 +323,61 @@ def load_workflow_sidecar(run_dir: Path, task_id: str) -> tuple[dict | None, str
     # 只有连 task_id/member 都没有的裸壳才视为存量（测试手写 fixture 形态）。
     _has_core = all(isinstance(obj.get(k), str) and obj.get(k).strip()
                     for k in ("task_id", "member", "workflow"))
-    _is_formal = (_has_core
-                  or obj.get("declared_by") == "team-lead"
-                  or str(obj.get("source") or "").startswith("assemble_spawn_prompt.py"))
-    if sig:
-        tg = _load_text_guard()
+    _declared = (obj.get("declared_by") == "team-lead"
+                 or str(obj.get("source") or "").startswith("assemble_spawn_prompt.py"))
+    _is_formal = _has_core or _declared
+
+    # R4.28（盲检 F3，族②真根治）：密钥外部化后「成员可自算签名」被堵死，
+    # 但**同族旁路**仍在——sidecar 在成员可写 run_dir 内，成员删掉
+    # task_id/member/signature 三字段、只留 workflow=WF1，即退回「裸壳存量」
+    # 通道，而该壳的 workflow 却被本函数当作**权威声明**取用 → 成员照样能把
+    # 任务性质从 WF4 降级成 WF1，绕过 WF4 假说锚定义务（绑定的目的落空）。
+    # 根因同构：声明的**权威性**判据（有没有签名/核心字段）整体位于成员
+    # 可写域内，成员可自选「我看起来像存量」。
+    # 根治：sidecar 文件**一旦携带声明内容**（workflow 字段 / 签名 /
+    # declared_by|source 标记），它就不是「无 sidecar 的存量链路」而是
+    # 「成员自造的声明」，必须自带核心三字段 + 可验签签名，否则 fail-closed。
+    # 真正的存量链路形态是**根本没有 sidecar 文件**（见上文 is_file 判定），
+    # 与「sidecar 是个空壳」不等价——后者此前被误当存量放行。
+    if not _has_core and (("workflow" in obj) or _sig_present or _declared):
+        return None, ("sidecar 带声明/签名标记却缺核心字段（task_id/member/workflow）"
+                      "——疑成员自造壳绕过绑定，无法验签，拒绝放行")
+
+    if _sig_usable:
+        # R4.28（F3）：验签设施（_text_guard）加载失败**不得让异常一路冒泡**——
+        # 门禁在 G1 起点崩掉 = 六个门全失效（gates.json 不落盘、退出码失去契约），
+        # 比判 FAIL 更危险。改为显式 fail-closed（下方 tg is None 分支此前是
+        # 死代码：loader 只抛不返 None，此处 try/except 才真正激活它）。
+        try:
+            tg = _load_text_guard()
+        except Exception as e:  # noqa: BLE001 —— 任何加载异常一律 fail-closed
+            return None, (f"sidecar 含 signature 但验签设施加载失败"
+                          f"（{type(e).__name__}: {e}）——无法验签，拒绝放行")
         if tg is None:
             return None, "sidecar 含 signature 但无法加载验签设施（拒绝放行）"
+        # R4.28（F3，族②真根治）：绑定密钥已外部化——**未注入密钥时不得把
+        # 「验不出」当成「失配」也不得当成「通过」**。密钥缺失 = 无法核验
+        # 绑定 = 不可信，fail-closed 并给出可读原因（部署方须注入
+        # VIRAL_EVO_WF_BIND_KEY / VIRAL_EVO_WF_BIND_KEY_FILE）。
+        # 与下方「签名失配」是**两条独立通道**（原因不同），但结论同为 G1 FAIL。
+        if not tg.wf_bind_key():
+            return None, ("sidecar 绑定密钥不可用"
+                          f"（{_bind_key_diag(tg)}）——无法验签，拒绝放行")
         expect = tg.wf_sidecar_signature(
             str(obj.get("task_id") or ""), str(obj.get("member") or ""),
             str(obj.get("workflow") or ""))
-        if not isinstance(sig, str) or sig != expect:
+        if not expect or _sig != expect:
             return None, "sidecar 绑定签名失配（疑 workflow/task_id/member 被改写）——须重新下发"
     elif _is_formal:
+        # R4.28（F3）：区分「签名被成员删改」与「装配时密钥未注入导致签名为空」
+        # ——两者都 fail-closed，但文案不得互相冒充（空签名不是成员删的）。
+        if _sig_present and not _sig_usable:
+            if not isinstance(_sig, str):
+                return None, ("正式 workflow sidecar 的 signature 形态非法（非字符串）"
+                              "——无法验签，拒绝放行")
+            return None, ("正式 workflow sidecar 的 signature 为空（装配时绑定密钥未注入 "
+                          "VIRAL_EVO_WF_BIND_KEY / VIRAL_EVO_WF_BIND_KEY_FILE，或签名被清空）"
+                          "——无法验签，拒绝放行")
         return None, "正式 workflow sidecar 缺 signature（疑签名被删以改写 workflow）——须重新下发"
     return obj, ""
 
@@ -611,6 +727,10 @@ def main() -> int:
                     help="严审模式：G2 权威源池只接受带 source_tag: authoritative 标记的文件（默认关闭，向后兼容）")
     ap.add_argument("--require-evidence-check", action="store_true",
                     help="ADR-002：启用 G6 抽查留痕硬门（默认不强制；也可由 evidence_check_policy.json 启用）")
+    ap.add_argument("--i-acknowledge-legacy-oc-no-sha", action="store_true",
+                    help="R4.28（F1）存量兼容显式开关：承认旧版 output-check.json 缺 "
+                         "artifact_sha256（此时 G4 只做 mtime 指纹比对，内容完整性未验证）。"
+                         "默认拒绝——缺内容哈希即 fail-closed")
     args = ap.parse_args()
     # R3（2026-11-17 · F2 修复）：task_id 拼路径前白名单校验——{task_id}__
     # 直接进 glob/写盘文件名，含 "/" / ".." 可越界读写（盲检已复现读 run_dir 外
@@ -724,7 +844,17 @@ def main() -> int:
     elif ledger is not None:
         # 账台模式：以包外账台声明为唯一权威，sidecar/信封均不可覆盖
         sidecar_wf = ledger.get("workflow") or ""
-        if sidecar and str(sidecar.get("workflow") or "") != sidecar_wf:
+        # R4.28（F3）：账台模式下 sidecar 的**完整性失败不得被静默丢弃**——
+        # 原实现只取 sc_err 于「无账台」分支（elif sc_err），账台可用时
+        # sidecar 的畸形/失配/密钥缺失错误被无声吞掉，属静默降级。sidecar
+        # 缺失不算错（账台已是权威，sc_err 为空），但 sidecar **存在且不可
+        # 验签** = 产物域被篡改，必须显式 fail-closed。
+        if sc_err:
+            record("G1 信封完整", False,
+                   f"工作流声明 sidecar 解析失败：{sc_err}——账台模式下 sidecar 不可验签，"
+                   "拒绝放行（须修复后重跑）")
+            sidecar_wf = None
+        elif sidecar and str(sidecar.get("workflow") or "") != sidecar_wf:
             record("G1 信封完整", False,
                    "sidecar workflow 与包外账台声明不符（疑成员改写）——须重新下发")
             sidecar_wf = None
@@ -882,26 +1012,10 @@ def main() -> int:
             ]
             # R4.27（盲检 A🔴7，族②真根治）：mtime 可 touch 回拨，单靠 mtime
             # 指纹挡不住「改内容+复位 mtime」。oc 里的 artifact_sha256（内容
-            # 哈希，生产端 verify_member_output 恒写）优先比对——内容变了
-            # 即 fail-closed，与 mtime 是否复位无关。缺失该字段时退回 mtime
-            # 判定（存量 oc 兼容）。
-            sha_map = oc_data.get("artifact_sha256", {})
-            if not isinstance(sha_map, dict):
-                sha_map = {}
-            if sha_map:
-                import hashlib as _hl
-                sha_tampered = []
-                for a in artifacts:
-                    if a.name in sha_map:
-                        try:
-                            if _hl.sha256(a.read_bytes()).hexdigest() != sha_map[a.name]:
-                                sha_tampered.append(a.name)
-                        except OSError:
-                            sha_tampered.append(a.name)
-                if sha_tampered:
-                    for n in sha_tampered:
-                        if n not in tampered:
-                            tampered.append(n)
+            # 哈希，生产端 verify_member_output 恒写）才是内容完整性的锚。
+            # R4.28（F1/F2，族②真根治）：该判定已移到 problems/resolved 之后——
+            # 「缺 sha / sha 覆盖不全」必须作为**阻断原因**（fail-closed），
+            # 而不再退回 mtime 判定。
             gate_mode = oc_data.get("gate_mode")
             # L3（2026-11-09 · A-3 修复）：原实现用 if/elif 组织，
             # 阻断态分支**短路**了 mtime 篡改检测——实测「篡改 artifact + 写 waiver」
@@ -912,9 +1026,66 @@ def main() -> int:
             problems: list[str] = []   # 阻断原因（任一非空即 G4 FAIL）
             resolved: list[str] = []   # 解除说明（记录可见性，不构成阻断）
 
+            # ---- 判定〇：内容哈希完整性（R4.28 · F1/F2 · 族②真根治）----
+            # 根因（F1）：oc（output-check.json）在**成员可写域**内，而
+            # 「`if sha_map:` 存在才比对、缺失则退回 mtime」的降级路径使成员
+            # 只要**删掉 artifact_sha256 字段**，内容完整性校验整体消失，
+            # 回到可 touch 回拨的 mtime 锚——R4.27 声称的「内容哈希优先比对」
+            # 被降级分支旁路。根治：**缺 sha 即 fail-closed**（不再有 mtime
+            # 退路）；存量兼容须显式开关 --i-acknowledge-legacy-oc-no-sha，
+            # 默认拒绝（字段缺失 = 不可信，不是「老版本兼容」）。
+            # 根因（F2）：原实现只比「已列出」的产物（`if a.name in sha_map:`），
+            # 成员只保留**部分**产物的哈希，未覆盖者改内容+复位 mtime 即漏检。
+            # 根治：sha_map 必须**集合相等**覆盖全部被检产物（缺项/多项皆 FAIL）。
+            import hashlib as _hl
+            art_names = {a.name for a in artifacts}
+            sha_raw = oc_data.get("artifact_sha256", None)
+            if sha_raw is None:
+                if args.i_acknowledge_legacy_oc_no_sha:
+                    resolved.append(
+                        "存量 oc 无 artifact_sha256（--i-acknowledge-legacy-oc-no-sha "
+                        "已显式确认）：仅执行 mtime 指纹比对，内容完整性未验证")
+                else:
+                    problems.append(
+                        "核验记录缺内容哈希字段 artifact_sha256（不可信：删除该字段"
+                        "即让内容完整性校验整体消失）——须重跑 verify_member_output"
+                        "（存量 oc 可用 --i-acknowledge-legacy-oc-no-sha 显式确认）")
+            elif not isinstance(sha_raw, dict):
+                problems.append("artifact_sha256 字段形态非法（须为对象）——核验记录不可信")
+            else:
+                sha_map = sha_raw
+                missing = sorted(art_names - set(sha_map))
+                extra = sorted(set(sha_map) - art_names)
+                if missing:
+                    problems.append(
+                        f"内容哈希未覆盖全部被检产物（缺 {missing}）——成员只保留部分"
+                        "哈希即可让其余产物改内容后漏检；须重跑 verify_member_output")
+                if extra:
+                    problems.append(
+                        f"内容哈希含未知产物条目（多 {extra}）——核验记录与实际产物不一致，不可信")
+                for a in artifacts:
+                    if a.name in sha_map:
+                        try:
+                            if _hl.sha256(a.read_bytes()).hexdigest() != sha_map[a.name]:
+                                tampered.append(a.name)
+                        except OSError:
+                            tampered.append(a.name)
+                # 三方集合一致性互校（R4.28 F2）：checked_artifacts / artifact_mtimes
+                # 与 sha_map 三方须指向同一批产物——任一自报集合与实际产物不符，
+                # 说明核验记录被裁剪/拼接（带内自报），不可信。
+                checked_list = oc_data.get("checked_artifacts", None)
+                if isinstance(checked_list, list) and set(checked_list) != art_names:
+                    problems.append(
+                        f"checked_artifacts 与实际产物不一致（记录 {sorted(set(checked_list))} "
+                        f"vs 实际 {sorted(art_names)}）——核验记录被裁剪，不可信")
+                if isinstance(mtimes, dict) and mtimes and set(mtimes) != art_names:
+                    problems.append(
+                        f"artifact_mtimes 与实际产物不一致（记录 {sorted(set(mtimes))} "
+                        f"vs 实际 {sorted(art_names)}）——核验记录被裁剪，不可信")
+
             # 判定一：核验后篡改（mtime 指纹）
             if tampered:
-                problems.append(f"artifact 在核验后被修改（mtime 不符）: {tampered}——须重跑 verify_member_output")
+                problems.append(f"artifact 在核验后被修改（mtime/内容哈希不符）: {tampered}——须重跑 verify_member_output")
             # R4.20（盲检 A🔴6）：空 artifact_mtimes 是存量允许的形态（不整体
             # 判 FAIL，避免误拒），但「核验记录写完后产出又被改」从 mtime 时序
             # 即可判定，与指纹映射有无无关——空壳映射 + 篡改在此被捕获。
@@ -1049,6 +1220,13 @@ def main() -> int:
             compared = sum(1 for a in artifacts if a.name in mtimes)
             mtime_label = (f"mtime 指纹比对 {compared}/{len(artifacts)} 条"
                            if mtimes else "无 mtime 指纹（未执行指纹比对）")
+            # R4.28（F1/F2）：如实披露内容哈希比对条数——不把「零比对」写成
+            # 「指纹一致」（R4.20 遗留披露纪律的同口径延伸）。
+            sha_map_obj = oc_data.get("artifact_sha256")
+            sha_compared = sum(1 for a in artifacts
+                               if isinstance(sha_map_obj, dict)
+                               and a.name in sha_map_obj)
+            mtime_label += f"；内容哈希比对 {sha_compared}/{len(artifacts)} 条"
             if problems:
                 record("G4 核验留痕", False, "；".join(problems))
             elif resolved:

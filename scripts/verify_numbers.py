@@ -217,13 +217,128 @@ _SMALL_N_DECL = re.compile(
 # 否则 fail-closed。小 n 豁免收紧为「单数字后只接空白/句末/句号/右括号」，
 # 顿号/逗号后仍接数字即视为列表隔断，不得豁免。
 _PAT_BY_KIND = {kind: pat for kind, pat in PATTERNS}
+# R4.28（F7）：第 4 元 = 「数值跨度取法」——声明 → 值跨度的定位语义。
+#   "after" —— 前缀型（n= / p= / D′=）：取声明符**之后**的连续数值跨度
+#   "ci"    —— 区间型（CI[）：取括号内内容，按逗号切分后逐段判定
+#   "before"—— 百分号型（pct）：从 % **往前**取尾部数值串（pct 的声明信号
+#               就是百分号本身，无键名）
 _DECL_SPEC = (
-    ("n", re.compile(r"(?<![A-Za-z])n\s*[=:]", re.I), _PAT_BY_KIND["n_eq"]),
-    ("p", re.compile(r"(?<![A-Za-z])p\s*[=:]", re.I), _PAT_BY_KIND["p_val"]),
-    ("dprime", re.compile(r"[dD][′']\s*[=:]"), _PAT_BY_KIND["dprime"]),
-    ("ci", re.compile(r"CI\s*(?:[=:]\s*)?[\[（({]", re.I), _PAT_BY_KIND["ci"]),
-    ("pct", re.compile(r"\d{1,3}(?:\.\d+)?\s*%"), _PAT_BY_KIND["pct"]),
+    ("n", re.compile(r"(?<![A-Za-z])n\s*[=:]", re.I), _PAT_BY_KIND["n_eq"], "after"),
+    ("p", re.compile(r"(?<![A-Za-z])p\s*[=:]", re.I), _PAT_BY_KIND["p_val"], "after"),
+    ("dprime", re.compile(r"[dD][′']\s*[=:]"), _PAT_BY_KIND["dprime"], "after"),
+    ("ci", re.compile(r"CI\s*(?:[=:]\s*)?[\[（({]", re.I), _PAT_BY_KIND["ci"], "ci"),
+    ("pct", re.compile(r"\d{1,3}(?:\.\d+)?\s*%"), _PAT_BY_KIND["pct"], "before"),
 )
+
+
+def _is_legal_number_token(tok: str) -> bool:
+    """合法单一数字 token：整数 / 小数 / 标准千分位（含千分位后的小数）。
+
+    R4.28（F7）：提为**模块级**单一事实源——此前是 prepare_numbers 内的局部闭包，
+    既无法被外部复用，又与新增的「声明锚定跨度」判定需共用同一判据
+    （两处各写一份 = R4.27 族③「实现口径漂移」的同类根因）。
+    """
+    if re.fullmatch(r"\d+(?:\.\d+)?", tok):
+        return True
+    if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", tok):
+        return True
+    return False
+
+
+def _is_span_char(ch: str) -> bool:
+    """数值跨度内的字符语义（**无界语义判据**，非码点枚举）。
+
+    纳入：数字、小数点 `.`、千分位 `,`、连接符 Pc（下划线等——值内劈开信号）。
+    排除（终止跨度）：空白、字母（与既有提取正则「值后不得紧邻 ASCII 字母」
+    及 _text_guard._SPLIT_ASCII_OK 的合法分隔符口径一致）、其它标点/符号。
+    """
+    if ch.isdigit() or ch in ".,":
+        return True
+    return (not ch.isspace()) and unicodedata.category(ch) == "Pc"
+
+
+def _value_span(text: str, start: int) -> str:
+    """从 start 起取连续数值跨度（终止于空白/字母/其它标点符号）。"""
+    i = start
+    n = len(text)
+    while i < n and _is_span_char(text[i]):
+        i += 1
+    return text[start:i]
+
+
+def _strip_trailing_punct(span: str) -> str:
+    """剥掉跨度末尾的句读 `.` / `,`（`n = 888,` / `D′ = 0.94.` 的句尾标点）。
+
+    千分位/小数的**内部** `.` `,` 不受影响（只在末尾剥）。
+    """
+    return span.rstrip(".,")
+
+
+def _compound_decl_value(text: str) -> str:
+    """R4.28（F7，族①真根治）：按**声明信号**定位数值跨度，判定复合 token。
+
+    根因：R4.26/R4.27 的复合 token 判据 `_COMPOUND_VAL` 要求 token **首尾皆数字**
+    （形态枚举）——枚举补不完，且直接漏检两族：
+      ① `p = 0.9__4`：正则只截到 `0.9`（合法 token）→ 被洗白放行；
+      ② `p = 0.94__` / `20.58__%`：结尾无数字 → 整串不匹配 → 完全漏检。
+    根治：不再枚举「token 形态」，改为**以声明信号为锚**取数值跨度——
+      - 前缀型（n= / p= / D′=）：取声明符后的连续数值跨度；
+      - 区间型（CI[）：取括号内内容，按逗号切分后逐段判定；
+      - 百分号型（pct）：从 % 往前取尾部数值串。
+    跨度整体必须是「合法单一数值 token」（整数 / 小数 / 标准千分位分组），
+    否则即复合 token → 调用方 fail-closed（沿用既有 `return False, [], "…"` 路径）。
+
+    返回空串 = 未检出复合 token；非空 = 原因说明。
+    """
+    # --- 前缀型声明（n= / p= / D′=）---
+    for kind, hint_re, _full_re, mode in _DECL_SPEC:
+        if mode != "after":
+            continue
+        for m in hint_re.finditer(text):
+            j = m.end()
+            while j < len(text) and text[j].isspace():
+                j += 1
+            # 符号前缀（+ / -）是数值的合法组成部分，不是复合信号——跳过后再判
+            if j < len(text) and text[j] in "+-":
+                j += 1
+            span = _value_span(text, j)
+            core = _strip_trailing_punct(span)
+            if not core:
+                continue
+            if not _is_legal_number_token(core):
+                return f"数字声明值被分隔符劈开为复合 token（{kind} 声明：{span!r}）"
+    # --- 区间型声明（CI[ ）---
+    for kind, hint_re, _full_re, mode in _DECL_SPEC:
+        if mode != "ci":
+            continue
+        for m in hint_re.finditer(text):
+            j = m.end()
+            k = j
+            while k < len(text) and text[k] not in ")]}）】》」』":
+                k += 1
+            for part in text[j:k].split(","):
+                part = part.strip()
+                if not part:
+                    continue
+                core = _strip_trailing_punct(part)
+                if not core:
+                    continue
+                if not _is_legal_number_token(core):
+                    return f"数字声明值被分隔符劈开为复合 token（{kind} 区间：{part!r}）"
+    # --- 百分号型声明（pct）：从 % 往前取尾部数值串 ---
+    for idx, ch in enumerate(text):
+        if ch != "%":
+            continue
+        j = idx - 1
+        while j >= 0 and _is_span_char(text[j]):
+            j -= 1
+        span = text[j + 1: idx]
+        core = _strip_trailing_punct(span)
+        if not core:
+            continue
+        if not _is_legal_number_token(core):
+            return f"数字声明值被分隔符劈开为复合 token（pct 声明：{span!r}）"
+    return ""
 
 
 def has_declaration_without_number(text: str, nums: list, min_digits: int = 2) -> bool:
@@ -235,7 +350,7 @@ def has_declaration_without_number(text: str, nums: list, min_digits: int = 2) -
     # R4.10（盲检 A🔴2）：守卫是「声明存在但无法解析」的结构判定，
     # 与提取阈值 min_digits 无关；原 min_digits<2 直接 return False 会
     # 让 --min-digits 1 关闭守卫 → p = 0,94 静默 PASS。
-    for kind, hint_re, full_re in _DECL_SPEC:
+    for kind, hint_re, full_re, _mode in _DECL_SPEC:
         for m in hint_re.finditer(text):
             if full_re.match(text, m.start()):
                 continue
@@ -367,13 +482,8 @@ def prepare_numbers(text: str, min_digits: int = 2):
     # **所有声明类型共用的单一事实源 `_DECL_SPEC`**——遍历每种声明的
     # hint_re 定位声明起点，扫其后的数值跨度；出现「数字+无界分隔符 run+
     # 数字」且整体非合法单一数值 token 即 fail-closed。不再按声明键名枚举。
-    def _is_legal_number_token(tok: str) -> bool:
-        # 合法单一数字：整数 / 小数 / 标准千分位（含千分位后的小数）
-        if re.fullmatch(r"\d+(?:\.\d+)?", tok):
-            return True
-        if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", tok):
-            return True
-        return False
+    # R4.28（F7）：`_is_legal_number_token` 已提为模块级单一事实源（与下方新增的
+    # 「声明锚定数值跨度」判定共用同一判据，杜绝两处各写一份的口径漂移）。
     _COMPOUND_VAL = re.compile(r"(?<![\d.])(\d+[^\d\s]+\d+)(?![\d.])")
     # 声明信号：复合 token 前紧邻赋值/声明符（=[dD]′/CI[/n=/p=），或后紧邻 `%`
     #（pct 类无键名，声明信号就是百分号本身）。两种语境覆盖 PATTERNS 全部
@@ -387,6 +497,14 @@ def prepare_numbers(text: str, min_digits: int = 2):
         _after = norm[_m.end(1):]
         if _DECL_BEFORE.search(_before) or _after.lstrip().startswith("%"):
             return False, [], "数字声明值被合法分隔符劈开为复合 token"
+    # R4.28（F7，族①真根治）：上面的 `_COMPOUND_VAL` 是**形态枚举**（要求 token
+    # 首尾皆数字），补不完且直接漏检 `0.9__4`（截短成合法 `0.9` 洗白）/
+    # `0.94__` / `20.58__%`（结尾无数字→整串不匹配）。根治：改由**声明信号
+    # 锚定数值跨度**判定——跨度整体必须是合法单一数值 token，否则复合 token
+    # → fail-closed。旧判据保留（它覆盖 `30'5` 这类引号/波浪劈开，与新判据互补）。
+    _why_composite = _compound_decl_value(norm)
+    if _why_composite:
+        return False, [], _why_composite
     # 归一化后再查一次劈开（全角→ASCII 后可能出现新的相邻数字-符号结构）
     if has_split_number(norm) or has_broken_key_pattern(norm):
         return False, [], "归一化后数字被隔断"

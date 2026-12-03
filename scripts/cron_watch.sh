@@ -36,7 +36,13 @@ while [ $# -gt 0 ]; do
         --pkg-root)  PKG_ROOT="$2" ;;
       esac
       shift 2 ;;
-    --internal-body) INTERNAL_BODY=1; shift ;;  # 内部：flock 已持有，跳过锁段
+    # R4.28（盲检 F5，族②真根治）：`--internal-body` 曾是**公开 argv**，外部
+    # 直调即可跳过 flock 总闸（巡检并发叠加、绕开「锁被持有时跳过」语义）。
+    # 根因：受锁区的进入判据由调用方自报（argv 里的开关）= 带内自报，与
+    # R4.26 的 PID/TS 伪造锁同构。根治：内部模式除 argv 外**必须**同时携带
+    # 父进程注入的一次性令牌（环境变量），令牌由 flock 持有者生成并绑定
+    # 本次锁文件 inode；外部直调无令牌 → EXIT=3 fail-closed。
+    --internal-body) INTERNAL_BODY=1; shift ;;  # 内部：flock 已持有；令牌校验在参数解析完成后统一做
     -h|--help)   sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "❌ 未知参数: $1" >&2; exit 3 ;;
   esac
@@ -50,6 +56,31 @@ if [ ! -f "$POLL" ]; then
   echo "❌ 巡检脚本不存在: $POLL" >&2; exit 3
 fi
 mkdir -p "$STATE_DIR" || { echo "❌ state_dir 不可创建" >&2; exit 3; }
+
+# R4.28（F5，族②真根治）：内部模式令牌校验（须在 STATE_DIR 解析/创建后做）。
+# 令牌由 flock 持有父进程生成并绑定锁文件 inode；外部直调 --internal-body
+# 无令牌 → fail-closed EXIT=3，受锁区进入判据不再由公开 argv 自报。
+if [ "$INTERNAL_BODY" -eq 1 ]; then
+  if [ -z "${CRON_INTERNAL_TOKEN:-}" ] || [ -z "${CRON_INTERNAL_INODE:-}" ]; then
+    echo "❌ --internal-body 仅限 flock 持有者内部调用（缺 CRON_INTERNAL_TOKEN/INODE）" >&2
+    exit 3
+  fi
+  CRON_TOKEN="$CRON_INTERNAL_TOKEN" CRON_INODE="$CRON_INTERNAL_INODE" \
+  CRON_LOCK_PATH="$STATE_DIR/.cron_watch.lock" python3 - <<'PYCHK' || exit 3
+import os, sys
+token = os.environ["CRON_TOKEN"]
+want_inode = os.environ["CRON_INODE"]
+lock_path = os.environ["CRON_LOCK_PATH"]
+if not token or len(token) != 64 or any(c not in "0123456789abcdef" for c in token):
+    print("❌ 内部令牌形态非法", file=sys.stderr); sys.exit(3)
+try:
+    cur_inode = str(os.stat(lock_path).st_ino)
+except OSError:
+    print("❌ 内部令牌校验失败：锁文件不存在", file=sys.stderr); sys.exit(3)
+if cur_inode != want_inode:
+    print("❌ 内部令牌 inode 失配（锁文件被替换/跨目录复用）", file=sys.stderr); sys.exit(3)
+PYCHK
+fi
 
 # 内核 flock 锁（R4.27 盲检 A🔴5/B🔴2，族②真根治）：R4.26 用锁文件**内容**
 # `PID TS` 当「上一轮活跃」凭证，任何人写一个活进程 PID + 当前 ts 即伪造
@@ -78,8 +109,20 @@ except BlockingIOError:
 except OSError as e:
     print(f"❌ 无法获取巡检内核锁: {e}", file=sys.stderr)
     sys.exit(3)
+# R4.28（F5）：生成一次性内部令牌并注入子进程环境。令牌 = 锁文件 inode +
+# 本进程 pid + 随机 nonce 的 sha256；子进程（--internal-body）可校验令牌
+# 与当前锁文件 inode 一致，外部直调无法伪造（无父进程环境继承）。
+import hashlib as _hl, uuid as _uuid
+_lock_stat = os.fstat(fd.fileno())
+_nonce = _uuid.uuid4().hex
+_token = _hl.sha256(
+    f"{_lock_stat.st_ino}|{os.getpid()}|{_nonce}".encode()).hexdigest()
+_child_env = dict(os.environ)
+_child_env["CRON_INTERNAL_TOKEN"] = _token
+_child_env["CRON_INTERNAL_INODE"] = str(_lock_stat.st_ino)
 try:
-    rc = subprocess.run(["bash", script, "--internal-body", *args]).returncode
+    rc = subprocess.run(["bash", script, "--internal-body", *args],
+                        env=_child_env).returncode
 finally:
     try:
         fcntl.flock(fd.fileno(), fcntl.LOCK_UN)

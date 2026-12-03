@@ -54,6 +54,7 @@ v1.5.12（2026-11-10 · 终验盲检 R7 收敛）：用例数不变。第三次�
 运行：python3 tests/test_gate_fuzz.py  或  pytest tests/ -q
 """
 import hashlib
+import hmac
 import importlib.util
 import json
 import os
@@ -67,6 +68,102 @@ from pathlib import Path
 PKG = Path(__file__).resolve().parent.parent
 CHECK_GATES = PKG / "scripts" / "check_gates.py"
 TASK_ID = "T-FUZZ"
+
+# R4.28（F3）fixture 通道：绑定密钥**外部化**后（包内明文密钥已删），测试若要
+# 造出「合法签名」的 sidecar/账台行，必须**显式注入**密钥，否则门禁按设计
+# fail-closed（这正是 F3 的根治目标，不是缺陷）。
+# 通道选择：任务书二选一 —— 本套件取 (b)「fixture 直接设置环境变量注入密钥」：
+#   ① 本进程：签名计算时（_text_guard.wf_sidecar_signature 读 os.environ）
+#   ② 子进程：check_gates 验签时（env 传给 subprocess.run）
+# 纪律：
+#   - 密钥是**测试专用一次性值**（进程内随机生成，非固定字面量），无生产价值；
+#   - **不写回包内明文**，不新增生产 CLI 开关，不削弱生产路径的 fail-closed
+#     （生产路径未注入密钥时仍然拒绝放行）；
+#   - 需要「无密钥」场景的用例用 expect["no_bind_key"] 显式关掉注入。
+FIXTURE_BIND_KEY = "viral-evo-lab/test-fixture/" + os.urandom(16).hex()
+# R4.26/R4.27 时期的**包内明文密钥**（已删除）——留作回归夹具：证明「用泄露的
+# 旧包内密钥自算的签名」在 F3 之后**一律验不过**（密钥外部化是真根治，
+# 不是把常量换个地方）。
+# R4.28：不再把历史密钥**字面量**留在包内——「包内可读的密钥字面量」本身就是
+# F3 要消灭的东西，留着等于给成员递刀。改用**运行时派生**的「已废弃密钥代表值」：
+# 回归语义完全不变（一个与注入密钥**不同**的密钥自算的签名必然失配 → G1 FAIL），
+# 但包内 grep 不到任何密钥字面量。
+OLD_PACKAGE_KEY = hashlib.sha256(
+    b"viral-evo-lab/deprecated-package-key/v1.5.43").hexdigest()
+
+
+def _sig_member_can_compute(task_id: str, member: str, workflow: str) -> str:
+    """**成员视角**自算绑定签名：调用包内签名 API，但不注入密钥。
+
+    R4.28（F3）回归的核心命题——密钥外部化后，成员（只读包 + 写 run_dir）
+    调用包内签名 API **拿不到任何签名**（返回空串），故「改 WF4 为 WF1 并
+    自算 WF1 签名」这一攻击在**源头**即不可行。此函数把该命题做成可执行断言。
+    """
+    import importlib.util as _iu
+    _tg_path = Path(__file__).resolve().parent.parent / "scripts" / "_text_guard.py"
+    _spec = _iu.spec_from_file_location("_tg_member_view", str(_tg_path))
+    _tg = _iu.module_from_spec(_spec)
+    _spec.loader.exec_module(_tg)
+    saved = {k: os.environ.pop(k, None)
+             for k in ("VIRAL_EVO_WF_BIND_KEY", "VIRAL_EVO_WF_BIND_KEY_FILE")}
+    try:
+        return _tg.wf_sidecar_signature(task_id, member, workflow)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def _sig_with(key: str, task_id: str, member: str, workflow: str) -> str:
+    """按指定密钥算绑定签名（回归夹具专用；生产签名单一事实源在 _text_guard）。"""
+    bind = f"{task_id}|{member}|{workflow}".encode("utf-8")
+    return hmac.new(key.encode("utf-8"), bind, hashlib.sha256).hexdigest()
+
+
+def _oc_shape(d: Path, task_id: str) -> dict:
+    """生产端 verify_member_output 的 oc 形态片段（内容哈希 + 已检产物清单）。
+
+    R4.28（F1/F2，G4 内容哈希锚）：门禁现要求 oc 携带 artifact_sha256
+    （缺一即 fail-closed——生产端 verify_member_output 恒写该字段）。
+    测试夹具此前伪造的「无 sha」oc 是**生产端不会产生的形态**：它会让本应
+    检验**具体 G4 规则**（waiver 放行 / gate_mode / ts 窗口 / 成员标注归属）
+    的用例退化为「因缺 sha 而 FAIL」——正字对照全部失效（该放行的不放行、
+    该拦的靠错误理由拦）。
+    故按生产形态补齐两项（两者集合须与实际产物相等——F2 三方一致性互校）：
+        checked_artifacts / artifact_sha256
+    """
+    names = sorted(a.name for a in d.glob(f"{task_id}__*.md"))
+    return {
+        "checked_artifacts": names,
+        "artifact_sha256": {n: hashlib.sha256((d / n).read_bytes()).hexdigest()
+                            for n in names},
+    }
+
+
+class _bind_key_env:
+    """临时把绑定密钥注入**当前进程**环境（供签名计算），退出时还原。
+
+    用 with 包裹而非模块级设置：避免污染同进程内其它测试的子进程环境
+    （test_contract_guard 等在同一次 pytest 进程内运行）。
+    """
+
+    def __init__(self, key: str):
+        self.key = key
+        self._prev = None
+
+    def __enter__(self):
+        self._prev = os.environ.get("VIRAL_EVO_WF_BIND_KEY")
+        os.environ["VIRAL_EVO_WF_BIND_KEY"] = self.key
+        return self
+
+    def __exit__(self, *exc):
+        if self._prev is None:
+            os.environ.pop("VIRAL_EVO_WF_BIND_KEY", None)
+        else:
+            os.environ["VIRAL_EVO_WF_BIND_KEY"] = self._prev
+        return False
 
 BASE_ENV = {
     "agent_id": "phylo-analyst",
@@ -266,6 +363,8 @@ def run_case(name: str, artifact_text: str, waivers, oc, expect=None) -> tuple[b
         elif isinstance(sc, str):
             # R4.27：正式 sidecar 必带 HMAC 签名（成员删签名即 fail-closed），
             # 测试用合法签名保持与真实装配链路同口径（避免裸壳被新判据误伤）。
+            # R4.28（F3）：签名须用**注入的**绑定密钥算——包内明文密钥已删，
+            # 未注入密钥时门禁按设计 fail-closed（见 FIXTURE_BIND_KEY 注释）。
             import importlib.util as _iu
             _tg_path = SCRIPT_DIR / "_text_guard.py" if "SCRIPT_DIR" in globals() else \
                 Path(__file__).resolve().parent.parent / "scripts" / "_text_guard.py"
@@ -273,7 +372,8 @@ def run_case(name: str, artifact_text: str, waivers, oc, expect=None) -> tuple[b
             _tg = _iu.module_from_spec(_spec); _spec.loader.exec_module(_tg)
             _sc_obj = {"task_id": TASK_ID, "member": "phylo-analyst",
                        "workflow": sc}
-            _sc_obj["signature"] = _tg.wf_sidecar_signature(TASK_ID, "phylo-analyst", sc)
+            with _bind_key_env(FIXTURE_BIND_KEY):
+                _sc_obj["signature"] = _tg.wf_sidecar_signature(TASK_ID, "phylo-analyst", sc)
             (d / f"{TASK_ID}__workflow.json").write_text(
                 json.dumps(_sc_obj, ensure_ascii=False) + "\n", encoding="utf-8")
         # 需要 G5 PASS 的用例（基线 / 明确要求 exit=0）补合规 checklist
@@ -289,6 +389,14 @@ def run_case(name: str, artifact_text: str, waivers, oc, expect=None) -> tuple[b
             # 显式设 ts 的畸形/未来用例不受影响。
             if isinstance(oc, dict) and "artifact_mtimes" in oc and "ts" not in oc:
                 oc = dict(oc, ts=_near_iso())
+            # R4.28（F1/F2）：oc 须带生产端恒写的内容哈希（缺一即 G4 fail-closed），
+            # 否则本应检验**具体 G4 规则**的用例会退化为「因缺 sha 而 FAIL」，
+            # 正字对照失效。畸形形态（artifact_mtimes 非对象等）保持原样不动。
+            if (isinstance(oc, dict)
+                    and isinstance(oc.get("artifact_mtimes"), dict)
+                    and "artifact_sha256" not in oc
+                    and not expect.get("no_auto_sha")):
+                oc = dict(oc, **_oc_shape(d, TASK_ID))
             _write(d / f"{TASK_ID}__output-check.json", oc)
         cmd = [sys.executable, str(CHECK_GATES), str(d), TASK_ID]
         if expect.get("sources"):
@@ -297,7 +405,39 @@ def run_case(name: str, artifact_text: str, waivers, oc, expect=None) -> tuple[b
             src.mkdir()
             (src / "truth.csv").write_text("90\n1\n", encoding="utf-8")
             cmd += ["--sources", str(src)]
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        # R4.28（F3/F4）：子进程环境——绑定密钥与账台路径在此**显式**注入。
+        #   绑定密钥：默认注入 fixture 密钥（造合法签名）；expect["no_bind_key"]
+        #             为真则**不注入**（演练「密钥未注入 → 拒绝放行」）。
+        #   账台：expect["ledger"] 给行列表 → 落包外账台文件（成员不可写的
+        #         部署形态在此以临时文件模拟），行缺 ledger_sig 时按注入密钥补算。
+        env = dict(os.environ)
+        env.pop("VIRAL_EVO_WF_BIND_KEY", None)
+        env.pop("VIRAL_EVO_WF_BIND_KEY_FILE", None)
+        env.pop("VIRAL_EVO_WF_LEDGER", None)
+        if not expect.get("no_bind_key"):
+            if expect.get("bind_key_file"):
+                # 推荐部署形态：密钥文件路径（包外、成员不可读）——
+                # 与 VIRAL_EVO_WF_BIND_KEY 字面量形态同源，必须同样能放行。
+                _kf = d / "bind-key.txt"
+                _kf.write_text(FIXTURE_BIND_KEY + "\n", encoding="utf-8")
+                env["VIRAL_EVO_WF_BIND_KEY_FILE"] = str(_kf)
+            else:
+                env["VIRAL_EVO_WF_BIND_KEY"] = FIXTURE_BIND_KEY
+        ledger_rows = expect.get("ledger")
+        if ledger_rows is not None:
+            lp = d / "workflow-ledger.jsonl"
+            lines = []
+            for row in ledger_rows:
+                r = dict(row)
+                if "ledger_sig" not in r:
+                    r["ledger_sig"] = _sig_with(FIXTURE_BIND_KEY,
+                                                str(r.get("task_id") or ""),
+                                                str(r.get("member") or ""),
+                                                str(r.get("workflow") or ""))
+                lines.append(json.dumps(r, ensure_ascii=False))
+            lp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            env["VIRAL_EVO_WF_LEDGER"] = str(lp)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env=env)
         out = p.stdout + p.stderr
         problems = []
         if p.returncode not in (0, 3, 5):
@@ -333,6 +473,116 @@ def test_gate_fuzz() -> None:
         if not ok:
             failures.append(msg)
     assert not failures, "门禁 fuzz 失败:\n  " + "\n  ".join(failures)
+
+    # ---- R4.28（盲检 F3/F4，族②真根治）行为级回归 ----
+    # 刻意复用本函数而非新增行为级函数：不动 CURRENT_BASELINE 机器锚
+    # （v1.5.11/12 守卫纪律：行为级函数数是机器锚的一部分），零新增 def test_*。
+    #
+    # F3（绑定密钥外部化）：包内明文密钥已删——成员读到旧包内密钥即可自算
+    #   签名，R4.26/R4.27 声称的「不可自算」实为「密钥在包里」。根治：密钥改
+    #   由环境注入，未注入即 fail-closed（验签侧显式区分「无签名/无密钥」与
+    #   「签名失配」）。本块覆盖：
+    #     A 无注入密钥 + 自算签名 → G1 FAIL（无法验签，拒绝放行）
+    #     B 已注入密钥 + 旧包内密钥自算签名 → G1 FAIL（签名失配）
+    #     C 成员自造壳（删核心三字段只留 workflow）→ G1 FAIL（绕过绑定）
+    #     D 正字：注入密钥 + 合法签名 + 信封 WF4 → G1 PASS
+    # F4（账台首条生效 + 内部矛盾即 FAIL）：原实现 last-wins，成员「追加一行」
+    #   即可覆盖主理人权威声明。本块覆盖：
+    #     E 账台首条 WF4 + 追加 WF1 → G1 FAIL（内部矛盾）
+    #     F 正字：账台单条 WF4 → G1 PASS
+    #     G 正字：同 task 重复登记**相同**内容 → G1 PASS（重复登记不算矛盾）
+    #     H 账台模式未注入密钥 → G1 FAIL（无法验签，拒绝放行）
+    # R4.28 补齐（把任务书验收项逐条钉成可执行断言）：
+    #     I 成员自算签名的**源头**不可行（无密钥环境调包内 API → 空串）→ G1 FAIL
+    #     J 攻击者已持有绑定密钥（自算 WF1 签名为**真签名**）+ 账台首条 WF4
+    #       → G1 FAIL（证明密钥泄露时兜底是包外账台，而非 sidecar 签名）
+    #     K 成员删 sidecar + 信封谎报 WF1（账台模式）→ G1 FAIL（账台是唯一权威）
+    #     L 同 task 不同 member 的账台行 → G1 FAIL（规格指定语义：member 任一不同即矛盾）
+    #     M 正字：密钥文件形态（VIRAL_EVO_WF_BIND_KEY_FILE，推荐部署）→ G1 PASS
+    r428_failures: list[str] = []
+
+    def _r428(name: str, art: str, expect: dict) -> None:
+        ok, msg = run_case(name, art, None, {"artifact_mtimes": {}}, expect)
+        if not ok:
+            r428_failures.append(msg)
+
+    _wf4_env = json.dumps(dict(BASE_ENV, workflow="WF4", hypothesis_anchor={
+        "hypothesis_id": "H1", "biological_question": "Q",
+        "falsification_condition": "C"})) + "\n"
+    _wf1_env = json.dumps(dict(BASE_ENV, workflow="WF1")) + "\n"
+    # 成员用**泄露的旧包内密钥**自算的 WF1 签名（把下发 WF4 降级成 WF1）
+    _forged_wf1 = {
+        "task_id": TASK_ID, "member": "phylo-analyst", "workflow": "WF1",
+        "declared_by": "team-lead", "source": "assemble_spawn_prompt.py --workflow",
+        "signature": _sig_with(OLD_PACKAGE_KEY, TASK_ID, "phylo-analyst", "WF1"),
+    }
+    _ledger_wf4 = {"task_id": TASK_ID, "member": "phylo-analyst", "workflow": "WF4"}
+    _ledger_wf1 = {"task_id": TASK_ID, "member": "phylo-analyst", "workflow": "WF1"}
+    # A. F3 攻击态：未注入绑定密钥 → 无法验签 → G1 FAIL
+    _r428("F3 无密钥+自算签名（应 G1 FAIL）", _wf1_env,
+          {"gates": {"G1": False}, "sidecar": _forged_wf1, "no_bind_key": True})
+    # B. F3 攻击态：已注入密钥，但签名是旧包内密钥算的 → 失配 → G1 FAIL
+    _r428("F3 已注密钥+旧包内密钥自算签名（应 G1 FAIL）", _wf1_env,
+          {"gates": {"G1": False}, "sidecar": _forged_wf1})
+    # C. F3 同族旁路：成员自造壳（删核心三字段，只留 workflow）→ G1 FAIL
+    _r428("F3 成员自造壳（应 G1 FAIL）", _wf1_env,
+          {"gates": {"G1": False},
+           "sidecar": {"workflow": "WF1", "declared_by": "team-lead"}})
+    # D. F3 正字：注入密钥 + 合法签名 + 信封 WF4 → G1 PASS
+    _r428("F3 正字：合法签名+WF4（应 G1 PASS）", _wf4_env,
+          {"gates": {"G1": True}, "sidecar": "WF4"})
+    # E. F4 攻击态：账台首条 WF4 + 追加 WF1 → 账台内部矛盾 → G1 FAIL
+    _r428("F4 账台首条WF4+追加WF1（应 G1 FAIL）", _wf4_env,
+          {"gates": {"G1": False}, "ledger": [_ledger_wf4, _ledger_wf1]})
+    # F. F4 正字：账台单条 WF4 → G1 PASS
+    _r428("F4 账台单条WF4（应 G1 PASS）", _wf4_env,
+          {"gates": {"G1": True}, "ledger": [_ledger_wf4]})
+    # G. F4 正字：同 task 重复登记**相同**内容 → 视为重复登记忽略 → G1 PASS
+    _r428("F4 账台重复登记相同内容（应 G1 PASS）", _wf4_env,
+          {"gates": {"G1": True}, "ledger": [_ledger_wf4, dict(_ledger_wf4)]})
+    # H. F4 攻击态：账台模式未注入密钥 → 无法验签 → G1 FAIL
+    _r428("F4 账台模式无密钥（应 G1 FAIL）", _wf4_env,
+          {"gates": {"G1": False}, "no_bind_key": True, "ledger": [_ledger_wf4]})
+    # I. F3 攻击态（源头不可行）：成员在**无密钥环境**调用包内签名 API 自算
+    #    WF1 签名 → 只能拿到空串（拿不到就是拿不到）→ 正式 sidecar 空签名
+    #    → G1 FAIL（走「无签名」通道，与「签名失配」是两条独立路径）。
+    _member_sig = _sig_member_can_compute(TASK_ID, "phylo-analyst", "WF1")
+    assert _member_sig == "", (
+        "F3 根治失效：未注入密钥时包内签名 API 仍能产出签名——"
+        "成员可自算，绑定形同虚设")
+    _r428("F3 成员自算（无密钥环境→空签名，应 G1 FAIL）", _wf1_env,
+          {"gates": {"G1": False},
+           "sidecar": {"task_id": TASK_ID, "member": "phylo-analyst",
+                       "workflow": "WF1", "signature": _member_sig}})
+    # J. F3+F4 联动：攻击者**已持有绑定密钥**（自算的 WF1 签名是**真签名**，
+    #    sidecar 通道验签通过）——此时兜底只能是包外账台（成员不可写）：
+    #    账台首条 WF4 vs sidecar WF1 → 不符 → G1 FAIL。
+    _true_sig_wf1 = _sig_with(FIXTURE_BIND_KEY, TASK_ID, "phylo-analyst", "WF1")
+    _forged_true_wf1 = {
+        "task_id": TASK_ID, "member": "phylo-analyst", "workflow": "WF1",
+        "declared_by": "team-lead", "source": "assemble_spawn_prompt.py --workflow",
+        "signature": _true_sig_wf1,
+    }
+    _r428("F3+F4 密钥泄露+账台首条WF4（应 G1 FAIL）", _wf1_env,
+          {"gates": {"G1": False}, "sidecar": _forged_true_wf1,
+           "ledger": [_ledger_wf4]})
+    # K. F4 攻击态：成员**删掉整个 sidecar** + 信封谎报 WF1（账台模式）→
+    #    G1 FAIL（账台是唯一权威，sidecar 缺失/信封谎报都抹不掉 WF4 声明）
+    _r428("F4 删sidecar+信封谎报WF1（应 G1 FAIL）", _wf1_env,
+          {"gates": {"G1": False}, "ledger": [_ledger_wf4]})
+    # L. F4 规格语义：同 task 但 member 不同的账台行 → 判内部矛盾 → G1 FAIL
+    #    （注：assemble 按成员逐次下发会天然产生多行——此为任务书指定的
+    #    「member 任一不同即矛盾」语义，假阳性后果见 check_gates 注释与交付报告）
+    _ledger_wf4_other_member = {"task_id": TASK_ID, "member": "popgen-modeler",
+                                "workflow": "WF4"}
+    _r428("F4 同task不同member行（应 G1 FAIL）", _wf4_env,
+          {"gates": {"G1": False},
+           "ledger": [_ledger_wf4, _ledger_wf4_other_member]})
+    # M. 正字：密钥**文件**形态（推荐部署：包外文件、成员不可读）→ G1 PASS
+    _r428("F3 正字：密钥文件形态（应 G1 PASS）", _wf4_env,
+          {"gates": {"G1": True}, "sidecar": "WF4", "bind_key_file": True})
+    assert not r428_failures, \
+        "R4.28 F3/F4 行为级回归失败:\n  " + "\n  ".join(r428_failures)
 
     # R4.22（盲检双路 13 项坐实 fail-open 回归）——刻意复用本函数：零新增
     # `def test_*`，不动脚本 main() 的 CASES+16 行为级机器锚。每项自建最小
@@ -714,6 +964,7 @@ def test_g4_waiver_release() -> None:
         (run / f"{TASK_ID}__output-check.json").write_text(json.dumps({
             "ts": _near_iso(), "task_id": TASK_ID,
             "checked_artifacts": [art.name], "artifact_mtimes": {art.name: int(art.stat().st_mtime)},
+            "artifact_sha256": {art.name: hashlib.sha256(art.read_bytes()).hexdigest()},
             "unverified": [{"member": "phylo-analyst", "kind": "n_eq", "value": "777"}],
             "verdict": "DEGRADE", "gate_mode": "block",
             "sources_used": [str(src)]}, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -900,8 +1151,12 @@ def test_disposition_gate() -> None:
     with tempfile.TemporaryDirectory(prefix="g4_r420_") as td:
         d = Path(td)
         (d / "T-FUZZ__phylo-analyst.md").write_text("n = 777\n", encoding="utf-8")
+        # R4.28（F1/F2）：oc 带生产端恒写的内容哈希——否则本用例的正字对照
+        # （「明文理由 waiver 解除 G4 阻断」）会因「缺 sha」而恒 FAIL，
+        # 测不到 waiver 放行这条路径。
         oc = {"ts": _near_iso(), "artifact_mtimes": {}, "gate_mode": "block", "verdict": "DEGRADE",
               "unverified": [{"member": "phylo-analyst", "kind": "n_eq", "value": "777"}]}
+        oc.update(_oc_shape(d, "T-FUZZ"))
         (d / "T-FUZZ__output-check.json").write_text(json.dumps(oc), encoding="utf-8")
         (d / "T-FUZZ__waivers.json").write_text(json.dumps({"waivers": [
             {"gate": "G2", "value": "777", "reason": "\u200b",
@@ -922,9 +1177,14 @@ def test_disposition_gate() -> None:
         assert g4["ok"] is True, "R4.20 明文理由 waiver 应解除 G4 阻断"
         # 时序篡改：核验记录写完后 artifact 又被改（无指纹映射也须捕获）
         (d / "T-FUZZ__waivers.json").write_text("null\n", encoding="utf-8")
+        # R4.28（F1/F2）：oc 带「改动前」的产物内容哈希 + 核验时刻——使本用例
+        # 检验的是**核验后篡改**这条规则（内容哈希失配），而非「缺 sha」这条
+        # 与被测规则无关的通用 fail-closed。
+        _oc2 = {"ts": _near_iso(), "artifact_mtimes": {}, "gate_mode": "block",
+                "verdict": "PASS"}
+        _oc2.update(_oc_shape(d, "T-FUZZ"))
         (d / "T-FUZZ__output-check.json").write_text(
-            json.dumps({"artifact_mtimes": {}, "gate_mode": "block",
-                        "verdict": "PASS"}), encoding="utf-8")
+            json.dumps(_oc2), encoding="utf-8")
         (d / "T-FUZZ__phylo-analyst.md").write_text("n = 777\n改动\n", encoding="utf-8")
         r = subprocess.run([sys.executable, str(cg), str(d), "T-FUZZ"],
                            capture_output=True, text=True)
@@ -939,8 +1199,13 @@ def test_disposition_gate() -> None:
         art = d / "T-FUZZ__phylo-analyst.md"
         art.write_text(json.dumps(BASE_ENV) + "\n", encoding="utf-8")
         (d / "T-FUZZ__waivers.json").write_text("null\n", encoding="utf-8")
+        # R4.28（F1/F2）：oc 补齐生产端恒写的内容哈希——本用例断言「合规
+        # checklist 须 EXIT=0」，即全门禁须 PASS；oc 缺 sha 会让 G4
+        # fail-closed（缺内容锚）→ EXIT=5，与被测规则（G5 自洽）无关。
+        _oc5 = {"ts": _near_iso(), "artifact_mtimes": {}}
+        _oc5.update(_oc_shape(d, "T-FUZZ"))
         (d / "T-FUZZ__output-check.json").write_text(
-            json.dumps({"ts": _near_iso(), "artifact_mtimes": {}}), encoding="utf-8")
+            json.dumps(_oc5), encoding="utf-8")
         def g5rc(ocl):
             (d / "T-FUZZ__checklist.json").write_text(json.dumps(ocl), encoding="utf-8")
             return subprocess.run([sys.executable, str(CHECK_GATES), str(d), TASK_ID,
@@ -1301,11 +1566,16 @@ def test_gate_mode_blocks() -> None:
             json.dumps(PASS_CHECKLIST, ensure_ascii=False) + "\n", encoding="utf-8")
 
         def g4_ok(gate_mode: str, verdict: str) -> bool:
-            (run / f"{TASK_ID}__output-check.json").write_text(json.dumps({
+            # R4.28（F1/F2）：oc 补内容哈希——否则「block+PASS → G4 PASS」这条
+            # 正字对照会因「缺 sha」而恒 FAIL（测不到 gate_mode 规则本身）。
+            _ocg = {
                 "ts": _near_iso(), "task_id": TASK_ID,
-                "checked_artifacts": [art.name], "artifact_mtimes": {art.name: int(art.stat().st_mtime)},
+                "checked_artifacts": [art.name],
+                "artifact_mtimes": {art.name: int(art.stat().st_mtime)},
+                "artifact_sha256": {art.name: hashlib.sha256(art.read_bytes()).hexdigest()},
                 "unverified": [], "verdict": verdict, "gate_mode": gate_mode,
-                "sources_used": [str(src)]}, ensure_ascii=False) + "\n", encoding="utf-8")
+                "sources_used": [str(src)]}
+            (run / f"{TASK_ID}__output-check.json").write_text(json.dumps(_ocg, ensure_ascii=False) + "\n", encoding="utf-8")
             subprocess.run(
                 [sys.executable, str(CHECK_GATES), str(run), TASK_ID, "--sources", str(src)],
                 capture_output=True, text=True, timeout=60)
@@ -1327,10 +1597,14 @@ def test_gate_mode_blocks() -> None:
             (rd / f"{TASK_ID}__bob.md").write_text(
                 env_s + "样本 n=777777\n", encoding="utf-8")  # 同数字，未标注
             # 场景①：bob 的未溯源数字（仅 alice 标注）→ G2 必须 FAIL
-            (rd / f"{TASK_ID}__output-check.json").write_text(json.dumps({
+            # R4.28（F1/F2）：oc 补齐生产端内容哈希——使本用例检验的是
+            # 「跨成员标注串味」这条规则，而非「缺 sha」的通用 fail-closed。
+            _ocm1 = {
                 "ts": _near_iso(), "task_id": TASK_ID, "artifact_mtimes": {},
                 "unverified": [{"member": "bob", "kind": "n_eq", "value": "777777"}],
-                "verdict": "DEGRADE", "gate_mode": "block"}, ensure_ascii=False),
+                "verdict": "DEGRADE", "gate_mode": "block"}
+            _ocm1.update(_oc_shape(rd, TASK_ID))
+            (rd / f"{TASK_ID}__output-check.json").write_text(json.dumps(_ocm1, ensure_ascii=False),
                 encoding="utf-8")
             subprocess.run(
                 [sys.executable, str(CHECK_GATES), str(rd), TASK_ID, "--sources", str(src2)],
@@ -1340,10 +1614,12 @@ def test_gate_mode_blocks() -> None:
             assert g2 is False and g4 is False, \
                 "跨成员标注串味：alice 的标注不得洗白 bob 未标注的同数字（G2/G4 须 FAIL）"
             # 场景②：数字所属成员自己标注（alice）→ 可放行，证明不是一刀切全 FAIL
-            (rd / f"{TASK_ID}__output-check.json").write_text(json.dumps({
+            _ocm2 = {
                 "ts": _near_iso(), "task_id": TASK_ID, "artifact_mtimes": {},
                 "unverified": [{"member": "alice", "kind": "n_eq", "value": "777777"}],
-                "verdict": "DEGRADE", "gate_mode": "block"}, ensure_ascii=False),
+                "verdict": "DEGRADE", "gate_mode": "block"}
+            _ocm2.update(_oc_shape(rd, TASK_ID))
+            (rd / f"{TASK_ID}__output-check.json").write_text(json.dumps(_ocm2, ensure_ascii=False),
                 encoding="utf-8")
             subprocess.run(
                 [sys.executable, str(CHECK_GATES), str(rd), TASK_ID, "--sources", str(src2)],

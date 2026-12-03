@@ -4,6 +4,24 @@ All notable changes to **viral-evo-lab** are documented here. Format follows [Ke
 
 > **2026-11-07 补记说明**：v1.1.1~v1.5.0 区间曾长期缺条目（版本记录断层，已按治理约束⑤索引同步修复）。以下补记条目均从 git tag 链与提交信息反推，逐条附 commit hash 溯源；措辞可能较当时实况简略，以 git 历史为准。
 
+## [1.5.45] - 2026-12-03（R4.28 主代理独立复现 16 条 fail-open · 兑现 R4.27「真根治」承诺）
+
+### 裁决背景
+v1.5.44 按方案A（连续两轮无新根因族🔴）启动第一轮盲检，三路 worker 因基础设施故障停滞无产出（与上轮 429 同类），主代理同步执行独立复现自包含证据脚本 `repro_all_9.py`（41 项、每条带正字对照与真实 CLI 退出码）命中 **16 条 fail-open（12 类）**，全部落在既有三族、无新根因族。但 16 条直证 R4.27 的「真根治」又是假根治（内容哈希可删字段降级、账台 last-wins 可追加覆盖、HMAC 密钥包内明文可自算、cron 内部模式公开 argv 可绕锁、pre- 前邻投影有界、复合 token 仅整数形态、黑名单尾随字母旁路）。**连续第四次根治承诺未兑现** → 依「判据改的是冻结门槛不是质量标准、fail-open 优先修」硬纪律，冻结计数不启动，开 R4.28 整体根治。三路盲检已按停滞处理取消，证据以主代理 41 项复现为准。
+
+### 族①形态/编码识别不全
+- `check_scope.py`：① `pre-<名>-<数字>` 前邻依赖改为语义判据，去掉对归一化后前邻的依赖（`a pre-backup-2024` / `1 pre-backup-2024` / `a<TAB>pre-backup-2024` 不再漏放）；② 事故值/commit 片段黑名单从「精确字面量 + 否定式边界（尾随字母即绕过）」改为语义等价投影（`1094x`/`abc1094def`/`0.2058x` 全拦）；③ PPID 改为纯数字 token 归一 + 子串命中，并补齐**调用点**（上一批施工只落函数定义未接入判定链 = 死代码，`PP 41.034380` 仍漏），左/右边界同步收紧防 `APP…` 误伤。
+- `verify_numbers.py`：复合 token 从「token 首尾皆数字」的形态枚举改为**按声明信号定位数值跨度**、跨度整体非合法单一数值 token 即 fail-closed——`p = 0.9__4` / `D′ = 0.9__4` / `p = 0.94__` / `20.58__%` 不再被截短成合法片段洗白；`_is_legal_number_token` 提为模块级单一事实源，合法 `n=888`/`n=1,234`/`D′=0.94`/`CI [0.1, 0.2]` 正字不误伤。（施工期曾出现 `_DECL_SPEC` 解包崩溃，已在版本化前修复。）
+
+### 族②信任边界错误
+- `check_gates.py` G4：① `artifact_sha256` **缺一即 FAIL**，删除降级回退 mtime 的分支（存量 oc 须显式 `--i-acknowledge-legacy-oc-no-sha` 才放行）；② sha_map 须**集合相等**覆盖全部被检产物，并与 `checked_artifacts`/`artifact_mtimes` 三方一致性互校——部分覆盖时未覆盖产物改内容+复位 mtime 不再漏检。
+- `check_gates.py` sidecar / 账台：① 绑定密钥**外部化**（`VIRAL_EVO_WF_BIND_KEY` / `VIRAL_EVO_WF_BIND_KEY_FILE`），包内明文密钥删除，未注入密钥即无法验签、fail-closed（成员读到包内密钥自算签名的攻击失效）；② 包外账台从 last-wins 改为**首条生效 + 内部矛盾即 FAIL**（追加一行 WF1 覆盖主理人 WF4 声明被拦）。残余风险如实披露：环境变量/密钥文件同 uid 可读仍属同权限域，真正跨信任域需外部签名服务（HSM/KMS），超出零新增包外锚纪律，待主理人裁决。
+- `cron_watch.sh`：`--internal-body` 从公开 argv 改为**父进程一次性令牌 + 锁文件 inode 绑定**——外部直调 EXIT=3，受锁区进入判据不再由调用方自报；flock 互斥本身（伪造 PID/TS 锁文件无效、他人持锁跳过）回归全过。
+- `assemble_spawn_prompt.py`：声明 workflow 却未成功落 sidecar 从「仅告警 EXIT=0」改为 fail-closed，杜绝退回「只信信封」让成员自报 WF1 规避锚定。
+
+### 验证
+主代理自包含证据脚本 41/41 全绿、0 条 fail-open（修复前 16 条）；pytest 19 passed、manifest 80 文件重生成、compileall 全过；包外锚刷前 DRIFT→刷后 22-22，`source.tag=v1.5.45`。
+
 ## [1.5.44] - 2026-12-02（R4.27 v1.5.43 双路盲检 8 条 · 兑现 R4.26「真根治」承诺）
 
 ### 裁决背景
