@@ -4,6 +4,21 @@ All notable changes to **viral-evo-lab** are documented here. Format follows [Ke
 
 > **2026-11-07 补记说明**：v1.1.1~v1.5.0 区间曾长期缺条目（版本记录断层，已按治理约束⑤索引同步修复）。以下补记条目均从 git tag 链与提交信息反推，逐条附 commit hash 溯源；措辞可能较当时实况简略，以 git 历史为准。
 
+## [1.5.46] - 2026-12-03（R4.29 修补 v1.5.45 cron 内部令牌自报 fail-open）
+
+### 背景
+v1.5.45 定版推送后、重启盲检前，主代理复核发现 R4.28 的 F5 修复仍未根治：`cron_watch.sh --internal-body` 只校验令牌**形态**与锁文件 **inode**，外部进程自行创建锁文件后自报 `CRON_INTERNAL_TOKEN=<64 位任意值>` + 正确 `CRON_INTERNAL_INODE` 即可 EXIT=0 进入巡检主体，绕过 flock 总闸（独立复现：正常入口 EXIT=0、无令牌直调 EXIT=3、全字段自报 EXIT=0）。归类为族②信任边界错误（**同族变体，无新根因族**），但 fail-open 优先修，v1.5.45 冻结计数不启动。
+
+### 修复
+- `cron_watch.sh`：内部令牌改为 `HMAC-SHA256(包外绑定密钥, 锁 inode | 父 PID | 随机 nonce)`；父进程用 `_text_guard.wf_bind_key()` 单一事实源生成并注入 PID/nonce，子进程用同一密钥重算并 `hmac.compare_digest` 比对。
+- 缺密钥 / 猜错密钥 / 外部自报 token+inode+pid+nonce 一律 EXIT=3 fail-closed，不再只验形态+inode；正常入口仍以内核 flock 持锁，并发跳过语义不变。
+- `assemble_spawn_prompt.py`：部署契约补第 ④ 条——同一绑定密钥亦用于 cron 内部令牌，未注入时正常巡检入口 fail-closed EXIT=3。
+
+### 验证
+- `verify_f5_env_bypass.py` 5/5：正字正常入口 PASS、无令牌直调被拦、无密钥全字段自报被拦、猜错密钥自算 HMAC 被拦、正确密钥+正确 HMAC 对照通过。
+- 原 `repro_all_9_v2.py` 41/41 与 F3 专项 4/4 保持；pytest 19 passed、manifest 80 文件重生成、compileall OK；包外锚刷前 DRIFT → 刷后 22/22，`source.tag=v1.5.46`。
+- 残余风险不变：绑定密钥与成员同 uid 可读仍属同权限域，真正跨信任域需 HSM/KMS，待主理人裁决。
+
 ## [1.5.45] - 2026-12-03（R4.28 主代理独立复现 16 条 fail-open · 兑现 R4.27「真根治」承诺）
 
 ### 裁决背景

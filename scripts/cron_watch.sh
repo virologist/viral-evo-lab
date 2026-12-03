@@ -40,8 +40,9 @@ while [ $# -gt 0 ]; do
     # 直调即可跳过 flock 总闸（巡检并发叠加、绕开「锁被持有时跳过」语义）。
     # 根因：受锁区的进入判据由调用方自报（argv 里的开关）= 带内自报，与
     # R4.26 的 PID/TS 伪造锁同构。根治：内部模式除 argv 外**必须**同时携带
-    # 父进程注入的一次性令牌（环境变量），令牌由 flock 持有者生成并绑定
-    # 本次锁文件 inode；外部直调无令牌 → EXIT=3 fail-closed。
+    # 父进程注入的一次性令牌（环境变量），令牌用包外注入绑定密钥 HMAC 派生
+    # 并绑定本次锁文件 inode / 父 PID / 随机 nonce；R4.29 修正「只验形态+inode」
+    # 仍可外部自报的漏洞——无密钥或 HMAC 失配 → EXIT=3 fail-closed。
     --internal-body) INTERNAL_BODY=1; shift ;;  # 内部：flock 已持有；令牌校验在参数解析完成后统一做
     -h|--help)   sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "❌ 未知参数: $1" >&2; exit 3 ;;
@@ -58,27 +59,50 @@ fi
 mkdir -p "$STATE_DIR" || { echo "❌ state_dir 不可创建" >&2; exit 3; }
 
 # R4.28（F5，族②真根治）：内部模式令牌校验（须在 STATE_DIR 解析/创建后做）。
-# 令牌由 flock 持有父进程生成并绑定锁文件 inode；外部直调 --internal-body
-# 无令牌 → fail-closed EXIT=3，受锁区进入判据不再由公开 argv 自报。
+# 令牌由 flock 持有父进程用**包外绑定密钥** HMAC 派生，绑定锁文件 inode /
+# 父 PID / 随机 nonce；外部直调 --internal-body 无令牌或伪造令牌 → EXIT=3
+# fail-closed，受锁区进入判据不再由公开 argv / 自报环境变量决定（R4.29）。
 if [ "$INTERNAL_BODY" -eq 1 ]; then
   if [ -z "${CRON_INTERNAL_TOKEN:-}" ] || [ -z "${CRON_INTERNAL_INODE:-}" ]; then
     echo "❌ --internal-body 仅限 flock 持有者内部调用（缺 CRON_INTERNAL_TOKEN/INODE）" >&2
     exit 3
   fi
   CRON_TOKEN="$CRON_INTERNAL_TOKEN" CRON_INODE="$CRON_INTERNAL_INODE" \
-  CRON_LOCK_PATH="$STATE_DIR/.cron_watch.lock" python3 - <<'PYCHK' || exit 3
-import os, sys
+  CRON_PARENT_PID="${CRON_INTERNAL_PARENT_PID:-}" CRON_NONCE="${CRON_INTERNAL_NONCE:-}" \
+  CRON_PKG_ROOT="$PKG_ROOT" CRON_LOCK_PATH="$STATE_DIR/.cron_watch.lock" \
+  python3 - <<'PYCHK' || exit 3
+import hashlib as _hl, hmac as _hmac, importlib.util as _iu, os, sys
+from pathlib import Path
 token = os.environ["CRON_TOKEN"]
 want_inode = os.environ["CRON_INODE"]
+parent_pid = os.environ["CRON_PARENT_PID"]
+nonce = os.environ["CRON_NONCE"]
 lock_path = os.environ["CRON_LOCK_PATH"]
+pkg_root = os.environ["CRON_PKG_ROOT"]
 if not token or len(token) != 64 or any(c not in "0123456789abcdef" for c in token):
     print("❌ 内部令牌形态非法", file=sys.stderr); sys.exit(3)
+if (not parent_pid.isdigit() or len(nonce) != 32
+        or any(c not in "0123456789abcdef" for c in nonce)):
+    print("❌ 内部令牌父进程/随机数形态非法", file=sys.stderr); sys.exit(3)
 try:
     cur_inode = str(os.stat(lock_path).st_ino)
 except OSError:
     print("❌ 内部令牌校验失败：锁文件不存在", file=sys.stderr); sys.exit(3)
 if cur_inode != want_inode:
     print("❌ 内部令牌 inode 失配（锁文件被替换/跨目录复用）", file=sys.stderr); sys.exit(3)
+# R4.29：单一事实源取包外绑定密钥；只填 token/inode 的外部调用无法自证。
+_spec = _iu.spec_from_file_location(
+    "_tg_cron_check", str(Path(pkg_root) / "scripts" / "_text_guard.py"))
+_tg = _iu.module_from_spec(_spec); _spec.loader.exec_module(_tg)
+_key = _tg.wf_bind_key()
+if not _key:
+    print("❌ 内部令牌绑定密钥不可用：" + _tg.wf_bind_key_diag(), file=sys.stderr)
+    sys.exit(3)
+_expect = _hmac.new(_key.encode("utf-8"),
+                    f"{want_inode}|{parent_pid}|{nonce}".encode("utf-8"),
+                    _hl.sha256).hexdigest()
+if not _hmac.compare_digest(token, _expect):
+    print("❌ 内部令牌 HMAC 失配（外部自报令牌拒绝）", file=sys.stderr); sys.exit(3)
 PYCHK
 fi
 
@@ -95,7 +119,7 @@ fi
 LOCK="$STATE_DIR/.cron_watch.lock"
 if [ "$INTERNAL_BODY" -eq 0 ]; then
   # 参数经环境变量传入（heredoc 用 <<'PY' 禁止 shell 展开，不能靠 "$@" 内联）
-  CRON_LOCK="$LOCK" CRON_SCRIPT="$0" CRON_ARGS="$ALL_ARGS" python3 - <<'PY'
+  CRON_LOCK="$LOCK" CRON_SCRIPT="$0" CRON_ARGS="$ALL_ARGS" CRON_PKG_ROOT="$PKG_ROOT" python3 - <<'PY'
 import fcntl, os, shlex, subprocess, sys
 lock_path = os.environ["CRON_LOCK"]
 script = os.environ["CRON_SCRIPT"]
@@ -109,17 +133,30 @@ except BlockingIOError:
 except OSError as e:
     print(f"❌ 无法获取巡检内核锁: {e}", file=sys.stderr)
     sys.exit(3)
-# R4.28（F5）：生成一次性内部令牌并注入子进程环境。令牌 = 锁文件 inode +
-# 本进程 pid + 随机 nonce 的 sha256；子进程（--internal-body）可校验令牌
-# 与当前锁文件 inode 一致，外部直调无法伪造（无父进程环境继承）。
-import hashlib as _hl, uuid as _uuid
+# R4.29（F5 强化）：生成一次性内部令牌并注入子进程环境。令牌 = HMAC(包外绑定密钥,
+# 锁文件 inode | 父 PID | 随机 nonce)；子进程（--internal-body）用同一密钥重算
+# 比对。R4.28 只验「形态+inode」，外部自报假 TOKEN+正确 inode 仍可绕锁。
+import hashlib as _hl, hmac as _hmac, importlib.util as _iu, uuid as _uuid
+from pathlib import Path
+_pkg_root = os.environ["CRON_PKG_ROOT"]
+_spec = _iu.spec_from_file_location(
+    "_tg_cron_parent", str(Path(_pkg_root) / "scripts" / "_text_guard.py"))
+_tg = _iu.module_from_spec(_spec); _spec.loader.exec_module(_tg)
+_key = _tg.wf_bind_key()
+if not _key:
+    print("❌ 内部令牌绑定密钥不可用：" + _tg.wf_bind_key_diag(), file=sys.stderr)
+    sys.exit(3)
 _lock_stat = os.fstat(fd.fileno())
 _nonce = _uuid.uuid4().hex
-_token = _hl.sha256(
-    f"{_lock_stat.st_ino}|{os.getpid()}|{_nonce}".encode()).hexdigest()
+_parent_pid = os.getpid()
+_token = _hmac.new(_key.encode("utf-8"),
+                   f"{_lock_stat.st_ino}|{_parent_pid}|{_nonce}".encode("utf-8"),
+                   _hl.sha256).hexdigest()
 _child_env = dict(os.environ)
 _child_env["CRON_INTERNAL_TOKEN"] = _token
 _child_env["CRON_INTERNAL_INODE"] = str(_lock_stat.st_ino)
+_child_env["CRON_INTERNAL_PARENT_PID"] = str(_parent_pid)
+_child_env["CRON_INTERNAL_NONCE"] = _nonce
 try:
     rc = subprocess.run(["bash", script, "--internal-body", *args],
                         env=_child_env).returncode

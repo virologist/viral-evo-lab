@@ -81,6 +81,10 @@ TASK_ID = "T-FUZZ"
 #     （生产路径未注入密钥时仍然拒绝放行）；
 #   - 需要「无密钥」场景的用例用 expect["no_bind_key"] 显式关掉注入。
 FIXTURE_BIND_KEY = "viral-evo-lab/test-fixture/" + os.urandom(16).hex()
+# R4.29：cron_watch 正常入口也用同一外部绑定密钥派生内部令牌，缺密钥即
+# fail-closed；测试进程注入 fixture key 供 cron 子进程继承。check_gates
+# 无密钥专项仍由 _run_gates 显式 pop，不受此进程级注入影响。
+os.environ["VIRAL_EVO_WF_BIND_KEY"] = FIXTURE_BIND_KEY
 # R4.26/R4.27 时期的**包内明文密钥**（已删除）——留作回归夹具：证明「用泄露的
 # 旧包内密钥自算的签名」在 F3 之后**一律验不过**（密钥外部化是真根治，
 # 不是把常量换个地方）。
@@ -3509,6 +3513,34 @@ def test_cron_b5_assets() -> None:
         assert p.returncode == 0 and "无巡检对象" in p.stdout + p.stderr, \
             f"空 manifest 应安全跳过: rc={p.returncode} {p.stdout} {p.stderr}"
         assert not (sd / ".cron_watch.lock").exists(), "锁未清理"
+
+        # R4.29（F5 强化回归）：R4.28 只验令牌形态+inode，外部自报假 TOKEN
+        # 即可绕锁。现在内部令牌须 HMAC 包外绑定密钥；缺密钥/全字段自报均
+        # fail-closed，正常入口（继承 fixture key）仍放行。
+        no_key_env = dict(os.environ)
+        no_key_env.pop("VIRAL_EVO_WF_BIND_KEY", None)
+        no_key_env.pop("VIRAL_EVO_WF_BIND_KEY_FILE", None)
+        p_nk = subprocess.run(
+            ["bash", str(watch), "--run-dir", str(rd), "--state-dir", str(sd)],
+            capture_output=True, text=True, timeout=60, env=no_key_env)
+        assert p_nk.returncode == 3, \
+            f"R4.29 缺绑定密钥须 fail-closed EXIT=3，实为 {p_nk.returncode}"
+        lock = sd / ".cron_watch.lock"
+        lock.write_text("1 9999999999\n", encoding="utf-8")
+        forged_env = dict(no_key_env)
+        forged_env.update({
+            "CRON_INTERNAL_TOKEN": "0" * 64,
+            "CRON_INTERNAL_INODE": str(lock.stat().st_ino),
+            "CRON_INTERNAL_PARENT_PID": str(os.getpid()),
+            "CRON_INTERNAL_NONCE": "1" * 32,
+        })
+        p_forged = subprocess.run(
+            ["bash", str(watch), "--run-dir", str(rd), "--state-dir", str(sd),
+             "--internal-body"],
+            capture_output=True, text=True, timeout=60, env=forged_env)
+        assert p_forged.returncode == 3, \
+            f"R4.29 外部自报令牌字段须 EXIT=3，实为 {p_forged.returncode}"
+        lock.unlink(missing_ok=True)
 
         (rd / "spawn_manifest.jsonl").write_text(
             json.dumps({"event": "spawn", "task_id": "T-CRON", "member": "phylo-analyst"}) + "\n",

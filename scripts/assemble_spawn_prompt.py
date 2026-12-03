@@ -595,6 +595,8 @@ def _write_workflow_sidecar(run_dir: str | None, task_id: str | None,
       ③ 账台按**成员逐次下发**会追加多行；同 task 不同 member 的多行按当前
          规格判「账台内部矛盾」（见 check_gates.load_workflow_ledger 注释的
          残余风险 2 与处置选项）——多成员分派前请先裁决该语义。
+      ④ R4.29：同一绑定密钥亦用于 cron_watch.sh 内部令牌 HMAC；未注入密钥时
+         正常巡检入口 fail-closed EXIT=3，不会静默降级为无令牌内部模式。
     """
     if not (run_dir and task_id and workflow):
         return ""
