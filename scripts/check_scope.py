@@ -18,7 +18,8 @@ from pathlib import Path
 
 # R4.2/R4.3：复用单一事实源的不可见字符检测（Cc/Cf/U+FFFD），避免内联判定与守卫漂移
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _text_guard import has_forbidden, _EQUIV_TRANS, CJK_KEEP_RANGES  # noqa: E402
+from _text_guard import (  # noqa: E402
+    has_forbidden, _EQUIV_TRANS, CJK_KEEP_RANGES, cjk_keyword_subsequence)
 
 # R4.24（盲检 A🔴2，族①）：字母侧投影的后顾此前仅 `[A-Za-z0-9]`，
 # `告。pre-backup-2024`（U+3002 前邻为 CJK）无法投影为 `.`，事故 backup
@@ -134,6 +135,13 @@ PATTERNS = [
     re.compile(r"NetNglyc.*错|NG.*错误"),                        # 工具结果错
 ]
 
+# R4.30（盲检 A🟠，族①）：事故类别短语「位置映射错」插入常用汉字（位置的
+# 映射错）后投影仍全 CJK、精确子串失配 → clean/0 fail-open。与撞限词共用
+# 单一事实源 cjk_keyword_subsequence（子序列语义判据）。max_span=2 限定为
+# 「紧凑短语」语义——允许插入 1~2 个填充字（的/之/了），但跨度很大的正常
+# 句子（"关于位置的映射关系出错"）不命中，防 fail-close 误伤。
+_CJK_ORDER_PATTERNS = (("位置映射错", 2),)
+
 # R4.28（盲检 F10，族①真根治）：PPID 的**纯数字 token 归一 + 子串命中**。
 # 根因：`PP\s*41034380` 是精确字面量，只容忍**空白**分隔 → `PP 41.034380`
 # （点分隔）/ `PP41.034380` 整体绕过；既有「数字间分隔符投影」管线把
@@ -220,6 +228,16 @@ def check_file(p: Path) -> list:
                 continue
             hits.append((lineno, pat.pattern, line.strip()[:80]))
             break
+        # R4.30（盲检 A🟠，族①）：事故类别短语的子序列语义判定（紧凑短语，
+        # max_span 限跨度防长句误伤）。与正则命中同一豁免口径：治理正本注释
+        # 自描述场景跳过。用 break 语义只计一次（与上方 PATTERNS 循环一致）。
+        else:
+            for phrase, span in _CJK_ORDER_PATTERNS:
+                if cjk_keyword_subsequence(phrase, line, max_span=span):
+                    if is_governance_doc and stripped.startswith(("#", "//")):
+                        continue
+                    hits.append((lineno, f"{phrase} (子序列语义)", line.strip()[:80]))
+                    break
     # R4.18（盲检🔴6）：全文扫描补跨行拆段。仅收黑名单命中且尚未被逐行
     # 捕获的 pattern（用 pattern 去重，避免同一污染重复计数）。
     seen_pats = {h[1] for h in hits}

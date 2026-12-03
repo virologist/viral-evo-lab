@@ -401,6 +401,50 @@ def normalize_for_cjk_keyword(text: str) -> str:
     return "".join(ch for ch in base if is_kept_cjk(ch))
 
 
+def cjk_keyword_subsequence(keyword: str, text: str, max_span: int | None = None) -> bool:
+    """族①无界语义判据：关键词字符按序出现即命中（子序列匹配）。
+
+    R4.30（盲检 A🔴/🟠）：R4.18 用「纯 CJK 投影 + 精确子串」识别撞限词
+    「轮次耗尽」/事故类别「位置映射错」，插入**常用区汉字**（轮的次耗尽 /
+    位置的映射错）后投影仍全 CJK（常用汉字在 is_kept_cjk 白名单内，投影
+    无法剥离），精确子串失配 → READY/clean fail-open。R4.25 把白名单收窄
+    到常用区反而留下这个邻界：插入字符本身与关键词同类，靠投影剥离无解。
+
+    根治（族①无界语义判据的贯彻）：升级为**子序列语义判据**——关键词各
+    字符按序出现在投影串中即命中，允许任意字符插入（含常用汉字）。非码点
+    枚举、非逐条补丁。单一事实源：投影统一走 normalize_for_cjk_keyword，
+    poll_run_dir（撞限词）与 check_scope（事故类别）共用本函数。
+
+    max_span 为可选的语义窗口（关键词是紧凑短语，首尾字符跨度有界），
+    仅用于全文长文档防散落字符误伤；None = 无界（头部短文本用）。窗口
+    是「紧凑短语」的语义参数，不是码点枚举/长度补丁。
+    """
+    proj = normalize_for_cjk_keyword(text)
+    kw = normalize_for_cjk_keyword(keyword)
+    if not kw:
+        return False
+    n, m = len(proj), len(kw)
+    if m > n:
+        return False
+    limit = (m + max_span) if max_span is not None else n
+    for start in range(n - m + 1):
+        if proj[start] != kw[0]:
+            continue
+        ki, last = 1, start
+        while ki < m:
+            found = -1
+            for j in range(last + 1, n):
+                if proj[j] == kw[ki]:
+                    found = j
+                    break
+            if found < 0 or found - start >= limit:
+                break
+            last, ki = found, ki + 1
+        if ki == m:
+            return True
+    return False
+
+
 def has_forbidden(text: str) -> bool:
     """文本是否含 Cc(除空白)/Cf/U+FFFD——命中即视为二进制或不可见字符污染。
 

@@ -2036,6 +2036,16 @@ def test_require_tag_gate() -> None:
             rc = subprocess.run([sys.executable, str(scope18), str(f_sc18)],
                                 capture_output=True, text=True, timeout=60).returncode
             assert rc == 3, f"R4.18 check_scope {label} 须 EXIT=3，实为 {rc}"
+        # R4.30（盲检 A🟠，族①子序列语义判据）：事故类别插入常用汉字（位置的
+        # 映射错）投影仍全 CJK、精确子串失配 → clean fail-open。子序列须 EXIT=3。
+        for label, payload in (
+                ("插入'的'", "事故类别：位置的映射错（示例）\n"),
+                ("多点插入", "事故类别：位置的映了射错（示例）\n")):
+            f_sc30 = d / f"r30_scope_{label}.md"
+            f_sc30.write_text(payload, encoding="utf-8")
+            rc = subprocess.run([sys.executable, str(scope18), str(f_sc30)],
+                                capture_output=True, text=True, timeout=60).returncode
+            assert rc == 3, f"R4.30 check_scope {label} 须 EXIT=3，实为 {rc}"
 
         # R4.7（两路盲检 6🔴，全部主代理独立复现）：
         # A🔴 CJK 紧邻 n= 空白拆段（\b 边界漂移）；B1 诱饵数字短路声明总闸；
@@ -2417,6 +2427,15 @@ def test_poll_hitlimit_and_manifest() -> None:
             rc, out = run("--expected", "literature-scout")
             assert rc == 5 and "撞限" in out, \
                 f"R4.18 {label} 隔断撞限须 EXIT=5，实为 rc={rc}: {out[-200:]}"
+        # R4.30（盲检 A🔴，族①子序列语义判据）：插入**常用区汉字**（轮的次耗尽）
+        # 投影后仍全 CJK，精确子串失配 → READY fail-open。子序列按序命中须 EXIT=5。
+        for label, txt in (("插'的'", "轮的次耗尽：产出不完整"),
+                           ("多点插入", "轮到次就耗尽了，产出不完整")):
+            (d / "T-P__literature-scout.md").write_text(
+                f"{txt}\n# p\n", encoding="utf-8")
+            rc, out = run("--expected", "literature-scout")
+            assert rc == 5 and "撞限" in out, \
+                f"R4.30 {label} 隔断撞限须 EXIT=5，实为 rc={rc}: {out[-200:]}"
         # 正常文件 → READY
         (d / "T-P__literature-scout.md").write_text("# 正常产出\n", encoding="utf-8")
         rc, _ = run("--expected", "literature-scout")

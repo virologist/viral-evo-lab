@@ -49,7 +49,8 @@ from pathlib import Path
 # R4.2（2026-11-19 · 盲检🔴3）：统一严格读守卫——撞限检测原用 errors="replace"
 # 会把 UTF-16 的「轮次耗尽」标注吞成 U+FFFD → 误判 READY 放行不完整产出。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _text_guard import read_text_checked, normalize_for_cjk_keyword  # noqa: E402
+from _text_guard import (  # noqa: E402
+    read_text_checked, cjk_keyword_subsequence)
 
 # R-13a：撞限标注识别串（与主理人 MD 撞限协议条款逐字对应）
 HIT_LIMIT_MARK = "轮次耗尽"
@@ -189,7 +190,11 @@ def head_hit_limit(f: Path, lines: int = 8) -> bool:
     # R4.18（盲检🔴4，根因级）：撞限词是纯 CJK，插入任何非 CJK（Nd/No/Lm/
     # Co/Zs/ASCII 符号）都是隔断。改用纯 CJK 投影 normalize_for_cjk_keyword，
     # 类别永不遗漏（R4.13~17 逐类别补 S*/P*/Cf/M*/L* 仍被 Nd/空格绕过）。
-    return HIT_LIMIT_MARK in normalize_for_cjk_keyword(head)
+    # R4.30（盲检 A🔴，族①）：插入**常用区汉字**（轮的次耗尽）投影后仍全
+    # CJK，精确子串「轮次耗尽」失配 → READY/0 fail-open。升级为子序列
+    # 语义判据（单一事实源 cjk_keyword_subsequence）：关键词字符按序出现
+    # 即命中，任意插入字符不再隔断；撞限标注全文短文本不设跨度上限。
+    return cjk_keyword_subsequence(HIT_LIMIT_MARK, head)
 
 
 def main() -> int:

@@ -1,17 +1,17 @@
 {
- "generated": "2026-12-03T18:42:15",
+ "generated": "2026-12-03T23:11:55",
  "file_count": 80,
  "files": {
   ".claude-plugin/marketplace.json": {
-   "sha16": "c9c2a82bb0df9317",
+   "sha16": "791c5ea16a12aa0a",
    "bytes": 706
   },
   ".claude-plugin/plugin.json": {
-   "sha16": "3ce2274f0b20132d",
+   "sha16": "f58a5c1312fe8eba",
    "bytes": 6693
   },
   ".codebuddy-plugin/plugin.json": {
-   "sha16": "1010ba8bee962ff5",
+   "sha16": "7e8abcf9ae5243e8",
    "bytes": 6722
   },
   ".gitignore": {
@@ -31,8 +31,8 @@
    "bytes": 39918
   },
   "CHANGELOG.md": {
-   "sha16": "9560012f32a03434",
-   "bytes": 159980
+   "sha16": "73631fde78cc2752",
+   "bytes": 163499
   },
   "CLAUDE.md": {
    "sha16": "8412c2c388a01f7f",
@@ -163,8 +163,8 @@
    "bytes": 6211
   },
   "scripts/_text_guard.py": {
-   "sha16": "7b1ee4992d7b07fb",
-   "bytes": 30091
+   "sha16": "2775e188c3aa3fe4",
+   "bytes": 32167
   },
   "scripts/assemble_spawn_prompt.py": {
    "sha16": "8086614f10283e74",
@@ -187,8 +187,8 @@
    "bytes": 79192
   },
   "scripts/check_scope.py": {
-   "sha16": "0379704f56694a1f",
-   "bytes": 25619
+   "sha16": "7cdce23fb30f2f5d",
+   "bytes": 26872
   },
   "scripts/cron_watch.sh": {
    "sha16": "8e07117e2b1dae5a",
@@ -219,8 +219,8 @@
    "bytes": 3978
   },
   "scripts/poll_run_dir.py": {
-   "sha16": "208fd31ce1b705ef",
-   "bytes": 16578
+   "sha16": "454b092af6cd35b7",
+   "bytes": 16968
   },
   "scripts/reconcile_decisions.py": {
    "sha16": "d474687b81f445fa",
@@ -307,8 +307,8 @@
    "bytes": 26688
   },
   "tests/test_gate_fuzz.py": {
-   "sha16": "b29d40e02d5bd4a4",
-   "bytes": 234138
+   "sha16": "666e9f650e1c96c1",
+   "bytes": 235602
   },
   "tests/test_vendor_core.py": {
    "sha16": "f8d84c878e702178",
