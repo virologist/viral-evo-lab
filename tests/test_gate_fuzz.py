@@ -2040,12 +2040,23 @@ def test_require_tag_gate() -> None:
         # 映射错）投影仍全 CJK、精确子串失配 → clean fail-open。子序列须 EXIT=3。
         for label, payload in (
                 ("插入'的'", "事故类别：位置的映射错（示例）\n"),
-                ("多点插入", "事故类别：位置的映了射错（示例）\n")):
+                ("多点插入", "事故类别：位置的映了射错（示例）\n"),
+                # R4.32（v1.5.48 复测补漏）：跨行拆段——子序列判定此前只在
+                # 逐行循环，换行拆段后每行投影不满足窗口 → clean fail-open。
+                # 全文扫描补调用点后须与基线「位置映射\n错误」同口径拦 3。
+                ("跨行插'的'", "事故类别：位置的映\n射错（示例）\n")):
             f_sc30 = d / f"r30_scope_{label}.md"
             f_sc30.write_text(payload, encoding="utf-8")
             rc = subprocess.run([sys.executable, str(scope18), str(f_sc30)],
                                 capture_output=True, text=True, timeout=60).returncode
             assert rc == 3, f"R4.30 check_scope {label} 须 EXIT=3，实为 {rc}"
+        # R4.32 正字对照：真散落（无短语、跨度大）不得误伤。
+        f_sc32 = d / "r32_scope_scatter.md"
+        f_sc32.write_text("位置的定义见第3节，映射关系如附录，错误码表见5章。\n",
+                          encoding="utf-8")
+        rc = subprocess.run([sys.executable, str(scope18), str(f_sc32)],
+                            capture_output=True, text=True, timeout=60).returncode
+        assert rc == 0, f"R4.32 真散落句子不得误伤，实为 {rc}"
 
         # R4.7（两路盲检 6🔴，全部主代理独立复现）：
         # A🔴 CJK 紧邻 n= 空白拆段（\b 边界漂移）；B1 诱饵数字短路声明总闸；

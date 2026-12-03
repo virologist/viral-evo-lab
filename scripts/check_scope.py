@@ -246,6 +246,19 @@ def check_file(p: Path) -> list:
             continue
         if pat.search(full_norm):
             hits.append((-1, pat.pattern, full_norm.strip()[:80]))
+    # R4.32（v1.5.48 复测补漏，族③调用点缺失）：事故类别子序列判定此前
+    # 只在逐行循环里做——跨行拆段（位置的映\n射错）后每行投影都不满足
+    # max_span 窗口 → clean/0 fail-open（主代理 v1.5.48 复测坐实；poll 侧
+    # 因全文检测无此洞）。补全文扫描调用点：normalize_for_cjk_keyword 剥
+    # 换行，跨行拆段在投影后连续、窗口内命中；正常长句散落词序跨度大不
+    # 误伤。与逐行命中用同一标签去重（seen_pats 含子序列标签）。
+    for phrase, span in _CJK_ORDER_PATTERNS:
+        tag = f"{phrase} (子序列语义)"
+        if tag in seen_pats:
+            continue
+        if cjk_keyword_subsequence(phrase, full_norm, max_span=span):
+            hits.append((-1, tag, full_norm.strip()[:80]))
+            seen_pats.add(tag)
     # R4.19（盲检 A🔴1/B🔴3/B🔴4）：匹配用途归一化剥离中文句号 U+3002
     # （`20。58%`→`2058%`）与保留千分位逗号（`PP 41,034,380` 字面量失配）
     # 使事故值/PMID/commit 黑名单永假。根因修在匹配侧再加**数字紧凑投影**：

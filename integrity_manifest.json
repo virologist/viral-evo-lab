@@ -1,17 +1,17 @@
 {
- "generated": "2026-12-03T23:43:35",
+ "generated": "2026-12-04T07:29:58",
  "file_count": 80,
  "files": {
   ".claude-plugin/marketplace.json": {
-   "sha16": "acf945faf551ef68",
+   "sha16": "18543eff23398b5e",
    "bytes": 706
   },
   ".claude-plugin/plugin.json": {
-   "sha16": "f12783f66da72580",
+   "sha16": "3a74a2387035628a",
    "bytes": 6693
   },
   ".codebuddy-plugin/plugin.json": {
-   "sha16": "684251b630938986",
+   "sha16": "dd5d0e2f617981ab",
    "bytes": 6722
   },
   ".gitignore": {
@@ -31,8 +31,8 @@
    "bytes": 39918
   },
   "CHANGELOG.md": {
-   "sha16": "d5152ab15c012bda",
-   "bytes": 166737
+   "sha16": "da3d76a665eeff44",
+   "bytes": 168605
   },
   "CLAUDE.md": {
    "sha16": "8412c2c388a01f7f",
@@ -187,8 +187,8 @@
    "bytes": 79192
   },
   "scripts/check_scope.py": {
-   "sha16": "7cdce23fb30f2f5d",
-   "bytes": 26872
+   "sha16": "8e8d28d451bd2ac2",
+   "bytes": 27744
   },
   "scripts/cron_watch.sh": {
    "sha16": "8e07117e2b1dae5a",
@@ -307,8 +307,8 @@
    "bytes": 26688
   },
   "tests/test_gate_fuzz.py": {
-   "sha16": "88763866b82d9dcd",
-   "bytes": 237051
+   "sha16": "8bbece5c0de59c43",
+   "bytes": 237946
   },
   "tests/test_vendor_core.py": {
    "sha16": "f8d84c878e702178",
