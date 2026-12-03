@@ -1,0 +1,35 @@
+{
+  "ts": "2026-12-04T07:45:17",
+  "task_id": "T-E2E",
+  "gates": [
+    {
+      "gate": "G3 产出落盘",
+      "ok": true,
+      "detail": "1 份 artifact"
+    },
+    {
+      "gate": "G1 信封完整",
+      "ok": true,
+      "detail": "literature-scout: agent_id=literature-scout status=success confidence=90 | workflow✓other | 字段对照 期望['agent_id', 'confidence', 'deliverable_summary', 'phase', 'status', 'task_id'] v"
+    },
+    {
+      "gate": "G2 数字溯源",
+      "ok": true,
+      "detail": "全部溯源"
+    },
+    {
+      "gate": "G4 核验留痕",
+      "ok": true,
+      "detail": "T-E2E__output-check.json（mtime 指纹比对 1/1 条；内容哈希比对 1/1 条，无阻断态未处置）"
+    },
+    {
+      "gate": "G5 审判留痕",
+      "ok": true,
+      "detail": "T-E2E__checklist.json（verdict=PASS）"
+    }
+  ],
+  "verdict": "PASS",
+  "skipped_gates": [
+    "G6 抽查留痕（默认未强制；--require-evidence-check 或 evidence_check_policy.json 可启用）"
+  ]
+}

@@ -20,7 +20,7 @@ def poll(text,label,want):
         print(f'  [{"OK" if got==want else "BAD"}] want={want} got={got} | {label}')
 print('=== check_scope 跨行/组合（A路残留 fixture 方向） ===')
 scope('事故类别：位置的映\n射错（示例）\n', '跨行插"的"', 3)   # 子序列全文应命中（max_span=2 投影后换行被剥）
-scope('事故类别：位置的映\n射\n错\n', '跨行多点插入', 0)      # 跨度超2，应放行
+scope('事故类别：位置的映\n射\n错\n', '跨行多点插入', 3)      # 投影后即完整短语（插2字在窗口内），与基线跨行口径一致拦3
 scope('事故类别：位置的映射错（示例）\n', '同行正字', 3)
 print('=== poll 跨行/组合 ===')
 poll('轮次耗\n尽的产出不完整', '跨行插"的"', 5)
