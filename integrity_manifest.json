@@ -1,17 +1,17 @@
 {
- "generated": "2026-12-04T07:29:58",
+ "generated": "2026-12-04T07:48:38",
  "file_count": 80,
  "files": {
   ".claude-plugin/marketplace.json": {
-   "sha16": "18543eff23398b5e",
+   "sha16": "3e0102e2cb37d770",
    "bytes": 706
   },
   ".claude-plugin/plugin.json": {
-   "sha16": "3a74a2387035628a",
+   "sha16": "20db45c31afa1026",
    "bytes": 6693
   },
   ".codebuddy-plugin/plugin.json": {
-   "sha16": "dd5d0e2f617981ab",
+   "sha16": "618524e7086b4884",
    "bytes": 6722
   },
   ".gitignore": {
@@ -31,8 +31,8 @@
    "bytes": 39918
   },
   "CHANGELOG.md": {
-   "sha16": "da3d76a665eeff44",
-   "bytes": 168605
+   "sha16": "9c81812b0f9b80b1",
+   "bytes": 171176
   },
   "CLAUDE.md": {
    "sha16": "8412c2c388a01f7f",
@@ -243,8 +243,8 @@
    "bytes": 11571
   },
   "scripts/verify_numbers.py": {
-   "sha16": "95dcfe3b55a46e45",
-   "bytes": 46050
+   "sha16": "2e42d368e1796d8d",
+   "bytes": 49488
   },
   "scripts/write_checklist.py": {
    "sha16": "b13758f90e2c617b",
@@ -307,8 +307,8 @@
    "bytes": 26688
   },
   "tests/test_gate_fuzz.py": {
-   "sha16": "8bbece5c0de59c43",
-   "bytes": 237946
+   "sha16": "1a374a7a158af4ce",
+   "bytes": 239840
   },
   "tests/test_vendor_core.py": {
    "sha16": "f8d84c878e702178",

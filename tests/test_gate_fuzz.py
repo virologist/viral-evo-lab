@@ -2365,6 +2365,28 @@ def test_require_tag_gate() -> None:
         assert vr("结果 pABC=0.94\n", "pool.csv") == 3, "R4.21 pABC 长 mid 隔断须 EXIT=3"
         assert vr("结果 pXYZ:0.94\n", "pool.csv") == 3, "R4.21 pXYZ 冒号隔断须 EXIT=3"
         assert vr("结果 pA=0.94\n", "pool.csv") == 3, "R4.21 pA 短 mid 对照须 EXIT=3"
+        # R4.33（内部测试 E2E 误伤修复，族①fail-close 侧）：业务高频正字
+        # 不得被 gap 隔断判据误报——病毒品系名（H5Nx）/蛋白缩写（NP/NA）/
+        # 中文统计惯用语（p 值）在无声明结构（无 =/: 终止符）时须放行 0；
+        # 「值」紧邻赋值符（p 值 = 0.9）为惯用搭配豁免；其它汉字紧邻赋值符
+        # （p量=0.94）仍拦 3；ASCII 侧 pA/pABC 隔断判据不受影响（上方断言）。
+        (d / "truth_ok.csv").write_text("0.9\n", encoding="utf-8")
+        for label, src in (("品系名", "H5Nx 糖基化位点演化前沿 2024-2026\n"),
+                           ("蛋白缩写", "NP 蛋白与 NA 抑制剂综述\n"),
+                           ("p 值写法", "p 值 = 0.9，p 值小于 0.05\n")):
+            assert vr(src, "truth_ok.csv") == 0, \
+                f"R4.33 {label} 业务正字不得误报隔断，实为非 0"
+        assert vr("p量=0.94\n", "pool.csv") == 3, "R4.33 非惯用汉字紧邻赋值符仍须拦 3"
+        # R4.33 补充（E2E 复合 token 误伤）：JSON 相邻字段剥引号后 90 与 H5
+        # 之间的结构含字母，被当成分隔符 run → 假复合 token + JSON key 冒号
+        # 命中声明信号 → 信封全量误报。分隔符 run 收紧排除字母后须放行 0。
+        env_line = ('{"agent_id":"literature-scout","confidence":90,'
+                    '"deliverable_summary":"H5Nx糖基化前沿检索完成","workflow":"WF1"}\n')
+        assert vr(env_line, "truth_ok.csv") == 0, \
+            "R4.33 信封 JSON 相邻字段不得误报复合 token"
+        # 字母豁免不放开无字母伪装面：30_5 / 30,,5 / 30′5 仍拦 3。
+        assert vr("n = 30_5\n", "pool.csv") == 3, "R4.33 30_5 复合 token 仍须拦"
+        assert vr("n = 30,,5\n", "pool.csv") == 3, "R4.33 30,,5 复合 token 仍须拦"
 
 
 def test_poll_hitlimit_and_manifest() -> None:

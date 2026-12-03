@@ -137,7 +137,39 @@ def has_invisible_marker_gap(text: str) -> bool:
             k += 1
         mid = scan[j:k]
         cats = [_ud.category(ch) for ch in mid]
-        if any(cat in gap_cats for cat in cats):
+        # R4.33（内部测试 E2E 误伤修复，族①fail-close 侧）：gap_cats 分支
+        # 原对「mid 一直扫到文本尾/下一个声明标记（无 =:[( 终止符）」也判
+        # 隔断——`H5Nx 糖基化`（N+x）、`NP 蛋白`、`NA 抑制剂`、`p 值小于
+        # 0.05`（病毒品系名/蛋白缩写/统计描述的日常写法）全部误报，成员
+        # 产出被判「不可解码」G2 FAIL，业务主链路不可用。根因：声明判据
+        # 的语义是「标记与赋值符之间被隔断」，**无终止符 = 无声明结构**，
+        # 不构成隔断。收紧：仅当 mid 非空**且紧邻** =/: 终止符才判
+        # gap 隔断；`p量=0.94`（伪造声明）仍拦，`p量 0.94`（无赋值符、
+        # 主提取正则本就不识别）交由提取侧既有容差处理。ASCII 侧
+        # `pA=0.94` 判据（下方专用分支）不受影响——其自带头尾判据。
+        if (mid and k < len(scan) and scan[k] in "=:"
+                and any(cat in gap_cats for cat in cats)):
+            # R4.33 补充：「p 值 = 0.9」是中文统计惯用语（值 = value 的
+            # 标准译名，业务高频写法），与「p量=0.94」的伪装声明不同——
+            # 豁免单个汉字「值」紧邻赋值符的形态。其它汉字（量/次/号…）
+            # 紧邻赋值符仍判隔断（伪造声明面不放开）。
+            if mid.strip() == "值":
+                continue
+            # R4.33 补充③：Lo（CJK）隔断要求 marker 独立成词（前邻非字母
+            # 数字）——`H5Nx`/`H5N1` 品系名内的 N 前邻数字 5（5Nx 不是声明
+            # 结构），JSON value `"…H5Nx糖基化…"` 同此豁免；伪造声明
+            # `p量=0.94` 的 marker 前是行首/空白/标点，仍拦。
+            if any(cat == "Lo" for cat in cats) and m.start() > 0 \
+                    and (scan[m.start() - 1].isalnum()):
+                continue
+            # R4.33 补充②：marker 前邻引号 = 位于 JSON 字符串（key 或 value）
+            # 内部——信封 `"deliverable_summary":"...H5Nx糖基化..."` 的 N/p/CI
+            # 是文本内容不是声明标记，其「终止符」实为下一个 JSON 结构冒号，
+            # 语义不构成声明隔断，豁免。伪造声明面不受影响：带引号的
+            # `"p量=0.94"` 是字面量，主提取正则本就不识别（无洗白面），
+            # 且伪造声明无需引号（R4.22 结论）。
+            if m.start() > 0 and scan[m.start() - 1] in "\"'":
+                continue
             return True
         # R4.20（盲检 B🔴6）：ASCII 侧隔断 `pA=0.94` / `n_=94` 此前全灭。
         # R4.21（盲检 B🔴1）：len(mid)<=2 是「上限补丁」——pABC/pXYZ 三字符
@@ -484,7 +516,17 @@ def prepare_numbers(text: str, min_digits: int = 2):
     # 数字」且整体非合法单一数值 token 即 fail-closed。不再按声明键名枚举。
     # R4.28（F7）：`_is_legal_number_token` 已提为模块级单一事实源（与下方新增的
     # 「声明锚定数值跨度」判定共用同一判据，杜绝两处各写一份的口径漂移）。
-    _COMPOUND_VAL = re.compile(r"(?<![\d.])(\d+[^\d\s]+\d+)(?![\d.])")
+    # R4.33（内部测试 E2E 误伤修复，族①fail-close 侧）：分隔符 run
+    # `[^\d\s]+` 无界含字母——JSON 相邻字段（`"confidence":90,"deliverable_
+    # summary":"H5Nx…"`）剥引号后 90 与 H5 之间的 `,"…":"` 结构被当成分隔
+    # 符 run，拼出假复合 token 且 before 以 JSON key 冒号结尾命中声明信号
+    # → 信封/含 JSON 的产出全量误报 G2。字母是**数值跨度的终止符**（与
+    # _is_span_char「值内只有数字/点/逗号/连接符、遇字母终止」口径一致；
+    # 提取侧 n_eq/p_val 也要求值后不得紧邻 ASCII 字母）。收紧 run 排除
+    # ASCII 字母：`30_5`/`30,,5`/`30'5`（无字母）仍拦，JSON 结构含字母
+    # 不再成 token。纯数字-符号混拼（`90--5`）仍拦——字母豁免不放掉
+    # 无字母的伪装面。
+    _COMPOUND_VAL = re.compile(r"(?<![\d.])(\d+[^\d\sA-Za-z]+\d+)(?![\d.])")
     # 声明信号：复合 token 前紧邻赋值/声明符（=[dD]′/CI[/n=/p=），或后紧邻 `%`
     #（pct 类无键名，声明信号就是百分号本身）。两种语境覆盖 PATTERNS 全部
     # 5 类声明，且由「声明信号 + 复合 token」语义判定，非按键名枚举。
