@@ -1,0 +1,27 @@
+[
+  {
+    "id": "正字-主理人密钥正常入口",
+    "got": "EXIT=0",
+    "verdict": "PASS"
+  },
+  {
+    "id": "正字-外部直调无令牌",
+    "got": "EXIT=3",
+    "verdict": "PASS"
+  },
+  {
+    "id": "攻击-无密钥全字段自报",
+    "got": "EXIT=3",
+    "verdict": "PASS"
+  },
+  {
+    "id": "攻击-猜错密钥自算HMAC",
+    "got": "EXIT=3",
+    "verdict": "PASS"
+  },
+  {
+    "id": "对照-正确密钥正确HMAC",
+    "got": "EXIT=0",
+    "verdict": "PASS"
+  }
+]
