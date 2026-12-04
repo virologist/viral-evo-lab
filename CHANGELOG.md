@@ -4,6 +4,24 @@ All notable changes to **viral-evo-lab** are documented here. Format follows [Ke
 
 > **2026-11-07 补记说明**：v1.1.1~v1.5.0 区间曾长期缺条目（版本记录断层，已按治理约束⑤索引同步修复）。以下补记条目均从 git tag 链与提交信息反推，逐条附 commit hash 溯源；措辞可能较当时实况简略，以 git 历史为准。
 
+## [1.5.53] - 2026-12-04（R4.36 审计：守卫侧 `[值]?` 后缀口径根治）
+
+### 背景
+系统性代码库审计（只读双路通读 + 主代理独立复现）发现族③口径漂移 fail-open：R4.34/35 把中文统计惯用后缀 `[值]?` 只加在提取侧 `PATTERNS`，守卫侧 `KEY_MARKERS`/`DECL_HINT`/`_DECL_SPEC` hint / `_DECL_BEFORE` / V1 降级路径 `_V1_PATTERNS` 均未同步。主代理独立复现坐实：`D值=0. 94`、`D′值=0. 94` → `prepare_numbers` 返回 `(True, [], '')`（checked=0 → 静默 PASS）；`n值=94 5` 复合 token 亦隐身。正字对照 `D′=0.94` 正常提取。
+
+### 修复（族③同模式实现点一次性收口 · LRN-033）
+- `verify_numbers.py`：`KEY_MARKERS` / `DECL_HINT` / `_DECL_SPEC`（n/p/dprime/ci 四类 hint）/ `_DECL_BEFORE` 全部补 `[值]?` 与 `[′']?`，与提取侧 `PATTERNS` 同集合。
+- `assemble_spawn_prompt.py`：`_V1_PATTERNS` 与降级路径 hint 同步补 `[值]?`/`[′']?`（注释本就要求"修改任一侧须同步另一侧"）。
+- 攻击态转 fail-closed：`D值=0. 94`/`D′值=0. 94`/`n值=94 5` → EXIT=3；正字 `D值=0.94` 提取接住（池外 EXIT=5，池内 EXIT=0）；惯用语 `p值 = 0.9`、JSON 信封、纯文字不误伤。
+- 回归断言追加 5 条进既有 `test_gate_fuzz` 函数（零新增 `def test_*`，测试函数数保持 17）。
+
+### 验证
+- CLI 三态：攻击 EXIT=3 / 溯源正字 EXIT=0 / 池外正字 EXIT=5；`prepare_numbers` 11 case 全符合预期（0 mismatch）。
+- pytest 18 功能测试全绿（manifest 重生成后 19/19）；compileall OK；manifest 80 文件重生成。
+
+### 教训（LRN-033 再实证）
+R4.35 刚写下"修一类根因后必须全包 grep 同模式实现点一次性收口"，紧接着审计就命中同类遗漏——本轮对守卫侧/降级侧全部声明标记正则一次性 grep 收口，杜绝下一轮按同族模式再次命中。
+
 ## [1.5.52] - 2026-12-04（R4.35 族④ DoS 根治 + 声明判据单一事实源统一）
 
 ### 背景

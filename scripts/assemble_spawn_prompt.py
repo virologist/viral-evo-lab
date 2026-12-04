@@ -255,12 +255,14 @@ def _detect_team_version(expert_dir: Path) -> str | None:
 # V1 关键数字模式（B5 2026-11-07：与 verify_numbers.py PATTERNS 逐条同源——
 # dprime 统一为 D[′'] 单引号/双 prime 二选一口径；修改任一侧须同步另一侧）
 # R4.8：与 verify_numbers.PATTERNS 逐条同源（大小写不敏感 / [=:] / CI 可选分隔符）
+# R4.36（族③口径根治）：与 verify_numbers.PATTERNS 同步补 `[值]?`/`[′']?`
+# 惯用后缀——降级路径也须识别 `n值=`/`D值=`/`D′值=`，杜绝两口径漂移。
 _V1_PATTERNS = [
     ("pct",    re.compile(r"(\d{1,3}(?:\.\d+)?)\s*%")),
-    ("n_eq",   re.compile(r"(?<![A-Za-z])n\s*[=:]\s*(\d{2,6})(?![A-Za-z])", re.I)),
-    ("p_val",  re.compile(r"(?<![A-Za-z])p\s*[=:]\s*(0\.\d+|\d\.\d+e-?\d+|\d\.\d+)(?![A-Za-z])", re.I)),
-    ("dprime", re.compile(r"[dD][′']\s*[=:]\s*([+-]?\d\.\d+)")),
-    ("ci",     re.compile(r"CI\s*(?:[=:]\s*)?[\[（(]\s*([+-]?\d\.\d+)\s*,\s*([+-]?\d\.\d+)\s*[\]）)]", re.I)),
+    ("n_eq",   re.compile(r"(?<![A-Za-z])n\s*[值]?\s*[=:]\s*(\d{2,6})(?![A-Za-z])", re.I)),
+    ("p_val",  re.compile(r"(?<![A-Za-z])p\s*[值]?\s*[=:]\s*(0\.\d+|\d\.\d+e-?\d+|\d\.\d+)(?![A-Za-z])", re.I)),
+    ("dprime", re.compile(r"[dD]\s*[′']?\s*[值]?\s*[=:]\s*([+-]?\d\.\d+)")),
+    ("ci",     re.compile(r"CI\s*[值]?\s*(?:[=:]\s*)?[\[（(]\s*([+-]?\d\.\d+)\s*,\s*([+-]?\d\.\d+)\s*[\]）)]", re.I)),
 ]
 _V1_EXCLUDE_YEAR = re.compile(r"^20\d{2}$")  # C6（2026-11-07）：与 verify_numbers.py YEAR 同步，2030+ 不再失效
 _V1_EXCLUDE_VERSION = re.compile(r"^[vV]\d+(\.\d+){1,2}$|^\d+\.\d+\.\d+$")
@@ -336,8 +338,10 @@ def _auto_verify_payload(expert_dir: Path, payload: str, research_ops: str) -> d
         nums = _v1_extract(payload)
         if not nums:
             import re as _re
-            hint = _re.search(r"(?<![A-Za-z])[np]\s*[=:]|D[′']\s*[=:]|CI\s*[\[（(]|\d{1,3}\s*%",
-                              payload, _re.I)
+            # R4.36（族③口径根治）：与 verify_numbers.DECL_HINT 同步补 `[值]?`。
+            hint = _re.search(
+                r"(?<![A-Za-z])[np]\s*[值]?\s*[=:]|[dD]\s*[′']?\s*[值]?\s*[=:]|CI\s*[值]?\s*[\[（(]|\d{1,3}\s*%",
+                payload, _re.I)
             if hint:
                 return {"unverified": [{"kind": "split_number",
                                         "value": "<V1降级:声明零提取>"}],

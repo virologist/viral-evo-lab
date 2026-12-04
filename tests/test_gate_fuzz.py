@@ -2427,6 +2427,21 @@ def test_require_tag_gate() -> None:
         _el = _t35.monotonic() - _t0
         assert _p35.returncode == 0 and _el < 20, \
             f"R4.35 10 万字符线性扫描须 <20s，实为 {_el:.1f}s / rc={_p35.returncode}"
+        # R4.36（审计 A🔴，族③口径根治）：R4.34/35 只给提取侧 PATTERNS 补
+        # `[值]?`，守卫侧 KEY_MARKERS/DECL_HINT/_DECL_SPEC hint 未同步 →
+        # `D值=0. 94`/`n值=94 5` 守卫认不出声明、提取侧值格式失配 → checked=0
+        # PASS（LRN-033 同模式实现点未一次性收口）。守卫 hint 与提取侧对齐后：
+        # 攻击态值形态非法 → 声明存在但零可解析 → EXIT=3（非静默 PASS）。
+        assert vr3("结果 D值=0. 94（伪造）\n") == 3, \
+            "R4.36 D值声明守卫须识别惯用值后缀→值失配拦 3（不得隐身 PASS）"
+        assert vr3("结果 D′值=0. 94（伪造）\n") == 3, \
+            "R4.36 D′值声明守卫须识别→值失配拦 3"
+        assert vr3("样本 n值=94 5\n") == 3, \
+            "R4.36 n值声明复合 token 须拦 3（守卫 hint 同步 [值]?）"
+        assert vr3("结果 D值=0.94\n") == 5, \
+            "R4.36 D值正字须提取接住→池外 5（不得误报隔断 3）"
+        assert vr3("结果 d′值=0.94\n") == 5, \
+            "R4.36 小写 d′值正字须提取接住→池外 5"
 
 
 def test_poll_hitlimit_and_manifest() -> None:

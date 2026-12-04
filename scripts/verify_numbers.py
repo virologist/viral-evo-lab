@@ -87,8 +87,14 @@ VERSION = re.compile(r"^[vV]\d+(\.\d+){1,2}$|^\d+\.\d+\.\d+$")
 # R4.7（盲检 A🔴）：\b 在「样本n=」这类 CJK 紧邻处不成立（CJK 属 \w），
 # 与 PATTERNS 的 (?<![A-Za-z]) 口径漂移 → CJK 紧邻的空白拆段绕过隔断检测。
 # 统一为「仅禁 ASCII 字母紧邻」，与 PATTERNS / DECL_HINT 同口径。
+# R4.36（审计 A🔴，族③口径根治）：R4.34/35 只给提取侧 PATTERNS 四类声明
+# 补了 `[值]?` 惯用后缀，守卫侧 KEY_MARKERS/DECL_HINT/_DECL_SPEC hint 未同步
+# → `D值=0. 94`/`n值=94 5` 守卫认不出声明、提取侧又因值格式失配 → checked=0
+# PASS（LRN-033「同模式实现点一次性收口」未执行的产物）。统一补 `[值]?`，
+# 与提取侧 PATTERNS 同一集合，杜绝「守卫放行的形态提取不认」(LRN-032)。
 KEY_MARKERS = re.compile(
-    r"(?:(?<![A-Za-z])n\s*[=:]|(?<![A-Za-z])p\s*[=:]|D[′']\s*[=:]|CI\s*(?:[=:]\s*)?[\[（({])", re.I)
+    r"(?:(?<![A-Za-z])n\s*[值]?\s*[=:]|(?<![A-Za-z])p\s*[值]?\s*[=:]|"
+    r"[dD]\s*[′']?\s*[值]?\s*[=:]|CI\s*[值]?\s*(?:[=:]\s*)?[\[（({])", re.I)
 
 
 # R4.9（盲检 B🔴1）：ZWJ(U+200D)/VS16(U+FE0F) 等 Cf/Mn 插在 p/n 与 = 之间，
@@ -318,7 +324,7 @@ def has_broken_key_pattern(text: str) -> bool:
 # 合法对照不误伤：纯文字（无声明）、n = 5（min_digits 有意跳过的小 n，
 # 但声明存在——需在调用侧按 checked==0 且无其它声明时才放行，见 main）。
 DECL_HINT = re.compile(
-    r"(?:[np]\s*[=:＝]|[dD][′']\s*[=:]|CI\s*(?:[=:]\s*)?[\[（({［]|"
+    r"(?:[np]\s*[值]?\s*[=:＝]|[dD]\s*[′']?\s*[值]?\s*[=:]|CI\s*[值]?\s*(?:[=:]\s*)?[\[（({［]|"
     r"(?:\d{1,3}(?:\.\d+)?)\s*[%％])",
     re.I)
 # 合法的小 n 声明（n = 5）——min_digits=2 有意跳过的 1 位样本量。此类声明后
@@ -342,11 +348,17 @@ _PAT_BY_KIND = {kind: pat for kind, pat in PATTERNS}
 #   "ci"    —— 区间型（CI[）：取括号内内容，按逗号切分后逐段判定
 #   "before"—— 百分号型（pct）：从 % **往前**取尾部数值串（pct 的声明信号
 #               就是百分号本身，无键名）
+# R4.36（审计 A🔴，族③口径根治）：hint 层补 `[值]?` 与提取侧 PATTERNS 对齐。
+# 原 hint 只认 `n=`/`D′=`，提取侧 PATTERNS 认 `n值=`/`D值=`——`D值=0. 94`
+# 守卫 `has_declaration_without_number` 认不出声明（return False），提取侧又
+# 因值格式 `0. 94` 失配 → checked=0 → PASS。补齐后守卫识别该声明、full_re
+# 失配 → return True → fail-closed EXIT=3（误伤对照：合法 `D值=0.94` 走
+# full_re 命中 → checked，不误伤）。
 _DECL_SPEC = (
-    ("n", re.compile(r"(?<![A-Za-z])n\s*[=:]", re.I), _PAT_BY_KIND["n_eq"], "after"),
-    ("p", re.compile(r"(?<![A-Za-z])p\s*[=:]", re.I), _PAT_BY_KIND["p_val"], "after"),
-    ("dprime", re.compile(r"[dD][′']\s*[=:]"), _PAT_BY_KIND["dprime"], "after"),
-    ("ci", re.compile(r"CI\s*(?:[=:]\s*)?[\[（({]", re.I), _PAT_BY_KIND["ci"], "ci"),
+    ("n", re.compile(r"(?<![A-Za-z])n\s*[值]?\s*[=:]", re.I), _PAT_BY_KIND["n_eq"], "after"),
+    ("p", re.compile(r"(?<![A-Za-z])p\s*[值]?\s*[=:]", re.I), _PAT_BY_KIND["p_val"], "after"),
+    ("dprime", re.compile(r"[dD]\s*[′']?\s*[值]?\s*[=:]"), _PAT_BY_KIND["dprime"], "after"),
+    ("ci", re.compile(r"CI\s*[值]?\s*(?:[=:]\s*)?[\[（({]", re.I), _PAT_BY_KIND["ci"], "ci"),
     ("pct", re.compile(r"\d{1,3}(?:\.\d+)?\s*%"), _PAT_BY_KIND["pct"], "before"),
 )
 
@@ -621,7 +633,10 @@ def prepare_numbers(text: str, min_digits: int = 2):
     # 声明信号：复合 token 前紧邻赋值/声明符（=[dD]′/CI[/n=/p=），或后紧邻 `%`
     #（pct 类无键名，声明信号就是百分号本身）。两种语境覆盖 PATTERNS 全部
     # 5 类声明，且由「声明信号 + 复合 token」语义判定，非按键名枚举。
-    _DECL_BEFORE = re.compile(r"(?:[=:]\s*|[dD][′']\s*[=:]\s*|CI\s*(?:[=:]\s*)?[\[（({]\s*)$", re.I)
+    # R4.36（族③口径根治）：与上方 hint 层同步补 `[值]?`——`D值=30__5`
+    # 的复合 token 声明信号原本只认 `D′=`，补齐后守卫能识别惯用「值」后缀。
+    _DECL_BEFORE = re.compile(
+        r"(?:[=:]\s*|[dD]\s*[′']?\s*[值]?\s*[=:]\s*|CI\s*[值]?\s*(?:[=:]\s*)?[\[（({]\s*)$", re.I)
     for _m in _COMPOUND_VAL.finditer(norm):
         _tok = _m.group(1)
         if _is_legal_number_token(_tok):
