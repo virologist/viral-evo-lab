@@ -42,6 +42,12 @@ from pathlib import Path
 REQUIRED_ENV = ["agent_id", "task_id", "phase", "status", "confidence", "deliverable_summary"]
 VALID_STATUS = {"success", "partial", "failed", "blocked"}
 
+# R4.37（2026-12-04 审计）：[待人工核验] 标注正则原在 G2(:428) / G4(:940) 两处
+# 字面量重复，单侧改动即漂移（根因族③）。提为模块级单一事实源，两处共用。
+# 语义：间隔不得含其他数字（防 n=111 借用 n=222 的标注洗白），含可选 []。
+MANUAL_VERIFY_MARKER_RE = re.compile(
+    r"(?P<num>\d{1,6}(?:\.\d+)?)\s*[^\d\n]{0,40}?\[?\s*待人工核验\s*\]?", re.I)
+
 
 # R4.2（2026-11-19 · 盲检🔴1/🔴2）：统一严格读守卫（单一事实源 scripts/_text_guard.py）。
 # 无 BOM UTF-16 的 NUL 交错在 UTF-8 下合法，单纯捕获 UnicodeError 防不住 fail-open；
@@ -424,8 +430,7 @@ def _pending_manual_marked(unverified: list, artifacts: list) -> tuple[int, str,
     # [待人工核验]" 会让 111 匹配到 222 的标注（finditer 非重叠消费，222 落在
     # 已消费区间内不再单独成桶），未标注的 111 被洗白 → G2/G4 误判 PASS。
     # 改为间隔不得含数字（[^\d\n]）：标注只归属紧邻其前、且间隔内无其他数字者。
-    marker_pat = re.compile(
-        r"(?P<num>\d{1,6}(?:\.\d+)?)\s*[^\d\n]{0,40}?\[?\s*待人工核验\s*\]?", re.I)
+    marker_pat = MANUAL_VERIFY_MARKER_RE
     marked = 0
     detail: list[str] = []
     for u in unverified:
@@ -936,8 +941,7 @@ def main() -> int:
                 continue
             # R4.3（盲检🔴2）：间隔不得含其他数字——标注只归属紧邻其前者，
             # 防 "n=111 及 n=222 [待人工核验]" 用 222 的标注洗白 111。
-            for m in re.finditer(
-                    r"(?P<num>\d{1,6}(?:\.\d+)?)\s*[^\d\n]{0,40}?\[?\s*待人工核验\s*\]?", text, re.I):
+            for m in MANUAL_VERIFY_MARKER_RE.finditer(text):
                 seg = text[max(0, m.start() - 60):m.end() + 40]
                 if "待人工核验" in seg:
                     bucket.add(m.group("num"))

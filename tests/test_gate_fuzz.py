@@ -3534,6 +3534,23 @@ def test_reconcile_decisions() -> None:
         rc, rep = run("--draft-out", str(d / "decision_log.csv"))
         assert rc == 3, "同名 decision_log.csv 也必须拒绝"
 
+        # R4.37（2026-12-04 审计）：value 粗匹配须逐行判定，不得命中一行列出全部行。
+        # 原实现对整台账 blob 判定，value 仅在第 2 行出现却输出 ledger_lines=[2,3]。
+        ledger2 = d / "ledger2.csv"
+        ledger2.write_text(header
+                           + "2026-11-10T00:00:00+08:00,lead,process,放行,第1行,通知档\n"
+                           + "2026-11-10T00:01:00+08:00,lead,process,拒绝,无关裁决,通知档\n",
+                           encoding="utf-8")
+        p = subprocess.run(
+            [sys.executable, str(script), "--run-dirs", str(rd), "--ledger", str(ledger2),
+             "--json"], capture_output=True, text=True, timeout=60)
+        assert "Traceback" not in p.stdout + p.stderr, "逐行判定不得崩溃"
+        rep2 = json.loads(p.stdout)
+        for m in rep2.get("matched", []):
+            if m.get("value") == "无关裁决":
+                assert m["ledger_lines"] == [3], \
+                    f"R4.37 value 命中第2行须仅列 [3]，实为 {m['ledger_lines']}"
+
 
 def test_anchor_refresh_guard() -> None:
     """ADR-003：刷新须 ACK + 理由 + 干净 git 仓；防「改锚刷绿」。"""
@@ -3632,6 +3649,15 @@ def test_cron_b5_assets() -> None:
         assert p.returncode == 0 and "未修改 crontab" in p.stdout \
             and "# BEGIN viral-evo-lab B-5" in p.stdout, f"dry-run 输出异常: {p.stdout}"
         assert not marker.exists(), "dry-run 不得调用 crontab（系统调度零改动）"
+
+        # R4.37（2026-12-04 审计）：带值参数缺值/选项当值须 EXIT=3（契约），
+        # 原实现在 set -u 下读 $2 报 unbound → EXIT=1。
+        for _args in (["--run-dir"], ["--state-dir"], ["--schedule"],
+                      ["--run-dir", "--state-dir", str(d / "state")]):
+            p_bad = subprocess.run(["bash", str(installer), *_args],
+                                   capture_output=True, text=True, timeout=30, env=env)
+            assert p_bad.returncode == 3, \
+                f"R4.37 缺值/选项当值须 EXIT=3，{_args} 实为 {p_bad.returncode}"
 
         rd, sd = d / "run", d / "state"
         rd.mkdir()
@@ -3751,6 +3777,21 @@ def test_current_wording_guard() -> None:
         "守卫未暴露锚清单常量（单一事实源缺失）"
     assert res[10] == gmod.check_current_wording(PKG), \
         "守卫第 11 项未接线到 check_current_wording()（抽函数后接线被摘）"
+
+    # R4.37（2026-12-04 审计）：[待人工核验] 标注正则 G2/G4 两处原字面量重复，
+    # 提为模块级单一事实源后须暴露 MANUAL_VERIFY_MARKER_RE 且语义不变
+    # （间隔含其他数字不洗白前数：n=111 及 n=222 [标注] 只命中 222）。
+    sys.path.insert(0, str(PKG / "scripts"))
+    try:
+        import check_gates as _cg37
+        assert hasattr(_cg37, "MANUAL_VERIFY_MARKER_RE"), \
+            "R4.37 正则单一事实源未暴露（G2/G4 仍各自重复）"
+        _nums37 = [m.group("num") for m in
+                   _cg37.MANUAL_VERIFY_MARKER_RE.finditer("n=111 及 n=222 [待人工核验]")]
+        assert _nums37 == ["222"], \
+            f"R4.37 共享正则语义漂移（间隔含数字不得洗白前数）: {_nums37}"
+    finally:
+        sys.path.pop(0)
 
     # 3) 逐锚回退：每个正向锚被摘除、每个旧口径串被注入，第 11 项都须 FAIL
     with tempfile.TemporaryDirectory(prefix="wording_guard_") as td:

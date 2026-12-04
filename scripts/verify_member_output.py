@@ -31,6 +31,12 @@ T-C2 决策记录（2026-10-15 · coder 拍板）：不实施 commit_hash 锚定
     3. mtime 在正常工作流下不可伪造（OneDrive 同步保真），且已与 G4 门禁闭环。
 若未来 research-ops 纳入 git 管理，可重开此项：把 commit_hash 并入
 output-check.json 的 artifact_mtimes 同级字段即可。
+
+【现状订正 · R4.27/R4.28（2026-12-04 审计）】上述 T-C2 为历史决策记录，
+其中「mtime 指纹确定性覆盖」已被后续盲检证伪：mtime 可被 touch 回拨，
+成员改内容+复位 mtime 可绕过。现行实现为 artifact_sha256（内容哈希，:186）
++ artifact_mtimes + ts 互证，check_gates.py G4 要求 sha 缺一即 FAIL。
+阅读本段时以 :174-194 实现与 check_gates.py G4 为准，勿据旧 T-C2 判断。
 """
 import argparse
 import importlib.util

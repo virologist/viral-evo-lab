@@ -4,6 +4,30 @@ All notable changes to **viral-evo-lab** are documented here. Format follows [Ke
 
 > **2026-11-07 补记说明**：v1.1.1~v1.5.0 区间曾长期缺条目（版本记录断层，已按治理约束⑤索引同步修复）。以下补记条目均从 git tag 链与提交信息反推，逐条附 commit hash 溯源；措辞可能较当时实况简略，以 git 历史为准。
 
+## [1.5.54] - 2026-12-04（R4.37 审计落地：目录清理 + 3 项确定性 bug + 文档口径订正）
+
+### 背景
+管家要求「清理冗余历史文件并规范化目录结构 → 彻底解决审计报告遗留问题（可修直接修、不确定列清单）→ 全功能内部测试后推送 GitHub」。沿用双路只读审计 + 主代理逐条独立复现纪律。
+
+### 清理与结构治理
+- 移走 67 个运行时产物到 `/tmp/viral-evo-lab-cleanup-backup-20261204-101455`（可完全恢复）：`.pytest_cache/`、`tests/__pycache__/`、`vendor/shared-core/__pycache__`、`.claude-plugin/plugin.json.bak.20260930`、` .remember/tmp/`、` .remember/logs/autonomous/`。均不在 git 追踪 / manifest / 包外锚内，不影响智能体。
+- `.gitignore` 显式声明 `.pytest_cache/`、`.remember/` 为工具运行时忽略目录（长期治理）。
+
+### 修复（3 项独立复现坐实的确定性 bug）
+- **`reconcile_decisions.py`**：`value` 粗匹配原对整台账 blob 判定，命中一行即列出全部行（`value="无关裁决"` 仅第 2 行含却输出 `[2,3]`）→ 改为逐行判定，与 `task_id` 同粒度（族③口径漂移）。
+- **`check_gates.py`**：`[待人工核验]` 标注正则在 G2/G4 两处字面量重复 → 提为模块级单一事实源 `MANUAL_VERIFY_MARKER_RE`（族③），语义不变（间隔含数字不洗白前数）。
+- **`install_cron_watch.sh`**：`--run-dir/--state-dir/--schedule` 缺值在 `set -u` 下报 unbound → EXIT=1 → 加 `_need_value` 检查，统一 EXIT=3（契约）。
+
+### 低风险清理与文档订正
+- `_text_guard.py`：删重复 `import unicodedata`、死局部变量 `import unicodedata as _ud`；`_EQUIV_TRANS` 4 个同值重复键加注保留（维持盲检证据链）。
+- `verify_member_output.py` / `write_checklist.py` docstring：订正过期口径（T-C2 mtime「确定性覆盖」→ SHA256+ts 互证现状；补 EXIT=3）。
+- `docs/P4_monitoring_design.md`：B-4 退避间隔 2s/4s（原误写 8s）、B-5 锁实现订正为 flock（原 O_EXCL 已弃）。
+
+### 验证
+- 主代理独立复现 3 项 bug（修复前命中 → 修复后转正确）+ 正字对照。
+- pytest 19/19（3 条新回归断言，零新增 `def test_*`，测试函数数仍 17）；compileall OK；manifest 80 文件重生成。
+- **重要教训**：审计员报「cron_watch.sh 注释过期」为**误报**——该字符串 `noclobber（O_EXCL）文件锁` 是 `test_contract_guard.py` 第 11 项守卫锁定的**正向口径锚**，改动即触发契约失败；已回退。再次印证「每条发现主代理独立验证、不盲信报告」。
+
 ## [1.5.53] - 2026-12-04（R4.36 审计：守卫侧 `[值]?` 后缀口径根治）
 
 ### 背景

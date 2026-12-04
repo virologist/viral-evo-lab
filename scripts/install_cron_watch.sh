@@ -24,11 +24,23 @@ MARK_BEGIN="# BEGIN viral-evo-lab B-5 (managed; do not edit)"
 MARK_END="# END viral-evo-lab B-5"
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# R4.37（2026-12-04 审计）：原实现 --run-dir/--state-dir/--schedule 缺值时在
+# set -u 下读 $2 报 unbound variable → EXIT=1，非契约规定的 EXIT=3。
+# 加参数个数检查 + 拒绝把下一个选项当值，统一 EXIT=3。
+_need_value() {
+  if [ $# -lt 2 ] || [ -z "$2" ]; then
+    echo "❌ $1 缺少参数值" >&2; exit 3
+  fi
+  case "$2" in
+    -*) echo "❌ $1 的参数值不可为选项: $2" >&2; exit 3 ;;
+  esac
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --run-dir)    RUN_DIR="$2"; shift 2 ;;
-    --state-dir)  STATE_DIR="$2"; shift 2 ;;
-    --schedule)   SCHEDULE="$2"; shift 2 ;;
+    --run-dir)    _need_value "$@"; RUN_DIR="$2"; shift 2 ;;
+    --state-dir)  _need_value "$@"; STATE_DIR="$2"; shift 2 ;;
+    --schedule)   _need_value "$@"; SCHEDULE="$2"; shift 2 ;;
     --install)    MODE="install"; shift ;;
     --uninstall)  MODE="uninstall"; shift ;;
     -h|--help)    sed -n '2,18p' "$0"; exit 0 ;;

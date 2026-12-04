@@ -111,8 +111,8 @@
 | B-1 | `scripts/poll_run_dir.py`（期望清单生成 + 落盘巡检 + 分级超时） | ✅ 已落地 | v1.5.0 T-B1（tag bc89fa1） |
 | B-2 | spawn 记录自动落 `<run-dir>/spawn_manifest.jsonl` | ✅ 已落地 | v1.4.0 R2-3 `scripts/log_spawn.py`（tag 6d3fad3） |
 | B-3 | 主理人 MD 增"阶段节点巡检"步骤（T1 前置 poll） | ✅ 已落地 | v1.5.4 R-13e（2026-11-09 审计发现 v1.5.0 的 ✅ 为失效声明——T1 段实测无 poll 步骤；本轮已真实写入 T1 首位，`--from-manifest` 顺带打通 spawn_manifest 只写不读） |
-| B-4 | 429 指数退避逻辑 | ✅ 部分落地（v1.5.4 R-10b） | poll_run_dir 巡检加 3 次指数退避重试（2s/4s/8s，失败原因写 stderr）；find_knowledge 三处 subprocess 补 returncode 检查 + 单次重试。原「复用平台重试」改为脚本侧自含（平台重试不可控） |
-| B-5 | 远期：cron 巡检（跨会话） | ✅ 已落地（v1.5.9 R-14；**系统调度未自动安装**） | `scripts/cron_watch.sh`（manifest 汇总 task_id → 逐个 `poll_run_dir.py --from-manifest` → `cron_watch.jsonl` 留痕 + noclobber 原子锁）+ `scripts/install_cron_watch.sh`（dry-run 默认，`--install/--uninstall` 幂等标记块）。实测 macOS 沙箱 `rmdir` 返回 Operation not permitted，故弃目录锁改 O_EXCL 文件锁。行为级用例 `test_cron_b5_assets` 锁定 dry-run 不改 crontab、锁必清理、结果落盘 |
+| B-4 | 429 指数退避逻辑 | ✅ 部分落地（v1.5.4 R-10b） | poll_run_dir 巡检加 3 次尝试指数退避重试（间隔 2s/4s，共 2 次等待、最多 6s；失败原因写 stderr）；find_knowledge 三处 subprocess 补 returncode 检查 + 单次重试。原「复用平台重试」改为脚本侧自含（平台重试不可控）|
+| B-5 | 远期：cron 巡检（跨会话） | ✅ 已落地（v1.5.9 R-14；**系统调度未自动安装**） | `scripts/cron_watch.sh`（manifest 汇总 task_id → 逐个 `poll_run_dir.py --from-manifest` → `cron_watch.jsonl` 留痕 + noclobber 原子锁）+ `scripts/install_cron_watch.sh`（dry-run 默认，`--install/--uninstall` 幂等标记块）。实测 macOS 沙箱 `rmdir` 返回 Operation not permitted，故弃目录锁；R4.27 起再用 fcntl.flock 内核锁替代 O_EXCL 文件锁（防 inode 复用与自报令牌绕过）。行为级用例 `test_cron_b5_assets` 锁定 dry-run 不改 crontab、锁必清理、结果落盘 |
 
 ---
 

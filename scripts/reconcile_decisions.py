@@ -139,16 +139,21 @@ def reconcile(run_dirs: list[Path], ledger: Path, task_id: str = "") -> tuple[in
         rep["verdict"] = "RUN_DIR_INVALID"
         return EXIT_STRUCT, rep
 
-    blob = "\n".join(f"{r.get('decision', '')} {r.get('rationale', '')}" for r in rows)
+    # R4.37（2026-12-04 审计）：原实现把 ev["value"] 对**整台账 blob** 判定，
+    # 任一命中即把所有行列入 ledger_lines（value="无关裁决" 仅第2行含，却输出 [2,3]）。
+    # 根因族③口径漂移：粗匹配与逐行 task_id 判定不在同一粒度。改为逐行判定，
+    # 与紧随其后的 task_id 判定同粒度；row_text 一次构造复用。
+    row_texts = [f"{r.get('decision', '')} {r.get('rationale', '')}" for r in rows]
     events: list[dict] = []
     for p in run_dirs:
         events.extend(_events_from(p, task_id, rep["parse_warnings"]))
     rep["events"] = len(events)
     for ev in events:
-        # 候选粗匹配：value 或 task_id 命中台账任一行即列为 matched（附行号）
-        hits = [i + 2 for i, r in enumerate(rows)
-                if (ev["value"] and ev["value"] in blob)
-                or (ev["task_id"] and ev["task_id"] in f"{r.get('decision', '')} {r.get('rationale', '')}")]
+        # 候选粗匹配：value 或 task_id 命中台账**同一行**才列为 matched（附行号）。
+        # R4.37：value 原对整 blob 判定导致命中一行却列出全部行，改为逐行同粒度判定。
+        hits = [i + 2 for i, txt in enumerate(row_texts)
+                if (ev["value"] and ev["value"] in txt)
+                or (ev["task_id"] and ev["task_id"] in txt)]
         if hits:
             rep["matched"].append({**ev, "ledger_lines": hits[:5]})
         else:

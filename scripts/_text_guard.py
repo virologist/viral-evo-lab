@@ -34,7 +34,6 @@ R4.3 复核（2026-11-20 · 两路独立盲检交叉验证的 fail-open）：
 """
 import re
 import unicodedata
-import unicodedata
 from pathlib import Path
 
 # R4.26（盲检 B🔴5，族②根治兑现）：workflow sidecar 不可伪造绑定的单一事实源。
@@ -233,6 +232,8 @@ _EQUIV_TRANS = str.maketrans({
     "\u041e": "O", "\u043e": "o", "\u0423": "Y", "\u0443": "y",
     "\u0425": "X", "\u0445": "x",
     # R4.9（盲检 B🔴2）：更多同形字与多语百分号（NFKC 不收敛）
+    # 注：下方 е/і/о/с 与 R4.8 段（:230-232）为同值重复键（U+0435→e 等），
+    # Python dict 后者覆盖前者但值相同，行为一致；保留两处以维持盲检证据链逐行对应。
     "\u043f": "n", "\u03a0": "N", "\u043d": "n", "\u0397": "H",
     "\u03b7": "n", "\u0435": "e", "\u0456": "i", "\u066a": "%",
     "\u00b5": "u", "\u039c": "M", "\u043c": "m", "\u043a": "k",
@@ -333,7 +334,6 @@ def normalize_for_matching(text: str) -> str:
     在匹配用途下无语义，剥离后恢复原 token；ASCII 标点（.,:-~）保留以
     维持合法数字格式。仅用于匹配，不改原文其它用途。
     """
-    import unicodedata as _ud
     # R4.23（盲检 B🔴2）：NFKC 前先剥 CJK 兼容区（否则折成统一汉字后隔断
     # 黑名单子串，R4.22 在 is_cjk 里的后置排除是死代码）。与撞限通道共用
     # strip_cjk_compatibility 单一事实源。

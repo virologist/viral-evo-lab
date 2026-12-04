@@ -29,6 +29,11 @@ venv/
 # ─── Local session metadata ───────────────────────────
 .created-by-session
 
+# ─── Tool runtime state（2026-12-04 清理后显式治理）───
+# 这些目录由工具自动重建，含一次性锁/缓存/会话状态，不属于智能体交付内容。
+.pytest_cache/
+.remember/
+
 # ─── Runtime artifacts ────────────────────────────────
 /tmp/
 /outputs/

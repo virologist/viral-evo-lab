@@ -7,6 +7,7 @@ write_checklist.py —— R9/R14 纪律审判落盘工具（L1 · 2026-10-14）
         --items 4 --passed 3 --sources-checked 2 --hallucinated 1 \
         --note "T0 3项过; T1 数字核验 V1 警告放过"
 JSON schema 强制, 拒绝手写三行 .md 格式不可聚合的痛点
+退出码：0=成功；3=只读区守卫拒绝写盘 / schema 缺字段（防御性，payload 由 REQUIRED 构造恒不触发）
 """
 import json
 import sys
