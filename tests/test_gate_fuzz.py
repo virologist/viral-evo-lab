@@ -2402,6 +2402,31 @@ def test_require_tag_gate() -> None:
         assert vr3("样本n值=999例伪造。\n") == 5, "R4.34 n值声明提取接住→池外 5（不得隐身 0）"
         assert vr3("p值=0,111\n") == 3, "R4.34 p声明+非法千分位值须拦 3"
         assert vr3("p值=0.94\n") == 5, "R4.34 p值声明提取接住→池外 5（正字不误报隔断）"
+        # R4.35（盲检 A🔴1-3+🔴4/5+🟠，B🟠；族④+③+②）：① has_invisible_marker_gap
+        # O(n²) DoS 根治为 C 层锚定线性扫描（10 万字符须 <20s）；② 脚注括号
+        # `[注3]`/`[5]` 误伤放行 0；③ 提取白名单扩 D′/CI 值后缀与 [+-] 前缀
+        # （d值/D′值/CI值 声明隐身与正负号误杀收口，池外值 → 5 非隐身 0）。
+        assert vr3("p 值[注3] 经校正后报告。\n") == 0, "R4.35 脚注括号[注3]不得误报隔断"
+        assert vr3("NP 蛋白[注1] 为关键抗原。\n") == 0, "R4.35 蛋白缩写+注不得误报"
+        assert vr3("NA 抑制剂[5] 有效。\n") == 0, "R4.35 [5] 单数脚注不得误报隔断"
+        assert vr3("CI值 = [0.1, 0.94]\n") == 5, "R4.35 CI值声明提取接住→池外 5"
+        assert vr3("p值 = 1.00 边界。\n") == 5, "R4.35 p值=1.00 边界正字→池外 5"
+        assert vr3("D′值 = 0.94\n") == 5, "R4.35 D′值声明提取接住→池外 5"
+        assert vr3("d值=0.94\n") == 5, "R4.35 d值声明不得隐身 PASS"
+        assert vr3("p = +0.94\n") == 5, "R4.35 正号 p 不得误报隔断"
+        assert vr3("CI [-0.9, 0.94]\n") == 5, "R4.35 负值 CI 不得误判复合 token"
+        assert vr3("D′ = -1.5\n") == 5, "R4.35 负 D′ 不得误报隔断"
+        assert vr3("CI [+0.1, +0.2]\n") == 5, "R4.35 正号 CI 不得误判复合 token"
+        import time as _t35
+        (d / "dos35.md").write_text("n x " * (100000 // 4) + "\n", encoding="utf-8")
+        _t0 = _t35.monotonic()
+        _p35 = subprocess.run(
+            [sys.executable, str(PKG / "scripts" / "verify_numbers.py"),
+             str(d / "dos35.md"), "--sources", str(d / "pool3.csv"), "--allow-md"],
+            capture_output=True, text=True, timeout=30)
+        _el = _t35.monotonic() - _t0
+        assert _p35.returncode == 0 and _el < 20, \
+            f"R4.35 10 万字符线性扫描须 <20s，实为 {_el:.1f}s / rc={_p35.returncode}"
 
 
 def test_poll_hitlimit_and_manifest() -> None:

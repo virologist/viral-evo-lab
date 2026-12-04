@@ -62,13 +62,16 @@ PATTERNS = [
     # R4.34（盲检 A🔴4，族③口径对齐）：中文统计惯用语「n值/p值」纳入提取
     # 白名单——R4.33 只在守卫层豁免「值」、提取侧不认 → `p值=0.9`（正字，
     # 池外）与 `n值=999`（伪造，池外）都 checked=0 静默 PASS（豁免即隐身）。
-    # 根治：提取正则接受「值」紧邻后缀（`n[值]?=` / `p[值]?=`），声明被正常
-    # checked（池内 PASS / 池外 EXIT=5），守卫豁免不再构成隐身面；非惯用
-    # 汉字（量/次/号…）仍由 gap 隔断拦。
-    ("n_eq",  re.compile(r"(?<![A-Za-z])n\s*[值]?\s*[=:]\s*(\d{1,3}(?:,\d{3})+|\d{2,6})(?![A-Za-z\d.])", re.I)),
-    ("p_val", re.compile(r"(?<![A-Za-z])p\s*[值]?\s*[=:]\s*(0\.\d+|\d\.\d+e-?\d+|\d\.\d+)(?![A-Za-z\d.])", re.I)),
-    ("dprime",re.compile(r"[dD][′']\s*[=:]\s*([+-]?\d{1,3}(?:\.\d+)?)")),
-    ("ci",    re.compile(r"CI\s*(?:[=:]\s*)?[\[（({]\s*([+-]?\d{1,3}(?:\.\d+)?)\s*,\s*([+-]?\d{1,3}(?:\.\d+)?)\s*[\]）)}]", re.I)),
+    # R4.35（盲检 A🟠8/B🟠1，族③根治）：R4.34 只给 n/p 加「值」后缀而
+    # dprime/CI 没加 → `D′值=0.94`/`CI值=[…]` 守卫认、提取不认 → 隐身。
+    # 根治（单一事实源）：声明种类集合收敛——n/p/D′/CI 全部支持 `[值]?`
+    # 可选惯用后缀，与守卫豁免同一集合；提取值统一支持 `[+-]?` 前缀
+    # （科学记法合法，与 dprime/CI 提取既有口径一致，B🟠2 负值/正号误杀
+    # 面）与 `[值]?`。右界 `(?![A-Za-z\d.])` 保持（值后紧跟字母不提取）。
+    ("n_eq",  re.compile(r"(?<![A-Za-z])n\s*[值]?\s*[=:]\s*([+-]?\d{1,3}(?:,\d{3})+|[+-]?\d{2,6})(?![A-Za-z\d.])", re.I)),
+    ("p_val", re.compile(r"(?<![A-Za-z])p\s*[值]?\s*[=:]\s*([+-]?0\.\d+|[+-]?\d\.\d+e-?\d+|[+-]?\d\.\d+)(?![A-Za-z\d.])", re.I)),
+    ("dprime",re.compile(r"(?<![A-Za-z])[dD]\s*[′']?\s*[值]?\s*[=:]\s*([+-]?\d{1,3}(?:\.\d+)?)(?![A-Za-z\d.])")),
+    ("ci",    re.compile(r"(?<![A-Za-z])CI\s*[值]?\s*(?:[=:]\s*)?[\[（({]\s*([+-]?\d{1,3}(?:\.\d+)?)\s*,\s*([+-]?\d{1,3}(?:\.\d+)?)\s*[\]）)}]", re.I)),
 ]
 # 排除：年份 / 版本号（须带 v 前缀或多级 x.y.z，纯小数如 0.9441 不是版本）/ 纯小数序号
 # C6（2026-11-07）：年份 ^20[0-2]\d$ → ^20\d{2}$（原实现 2030+ 失效）
@@ -100,6 +103,14 @@ _MARKER_GAP = re.compile(
 _MARKER_GAP_CI = re.compile(
     r"(?<![A-Za-z])CI[\u200b-\u200f\u2060-\u206f\ufeff\u200c\u200d\uFE0F\u0300-\u036F\u20d0-\u20ff]{1,}\s*[\[（(]",
     re.I)
+
+# R4.35（族④根治伴生，单一事实源）：声明结构判据的确定性组件——
+# _TERM = 声明终止符（= : [ （ ( ）；_TERM_VAL = 终止符后「可解析声明值」
+# 的首字符形态（可选正负号后接数字或 CI 括号）；_TERM_RBRACKET = CI 值
+# 区间的闭括号。供 has_invisible_marker_gap 的 O(n) C 层锚定用。
+_TERM = re.compile(r"[=:[(]")
+_TERM_VAL = re.compile(r"\s*[+\-]?(?:\d|[（(\[）)\]])")
+_TERM_RBRACKET = re.compile(r"[\]）)}]")
 
 
 def has_invisible_marker_gap(text: str) -> bool:
@@ -133,14 +144,23 @@ def has_invisible_marker_gap(text: str) -> bool:
     # 若用原始 text 会把 p＝0.94 误判为隔断（fail-close，既有测试断言 EXIT=5）。
     scan = normalize_for_extraction(text)
     markers = re.compile(r"(?<![A-Za-z])(?:[np]|D[′']|CI)", re.I)
+    # R4.35（盲检 A🔴1-3，族④根治）：原实现 mid 扫描（`while k<len(scan)`）
+    # 与值检查（`while v<len(scan)`）都是 Python 逐字符循环，且对**每个**
+    # marker 从头到尾全量扫描——文本无终止符时 mid 扫到文本尾，marker 数
+    # O(n) × 每次扫描 O(n) = O(n²)：32KB `n x ` 重复实测 16s（平方增长）、
+    # 80KB >110s 超时（成员可用超大产出 DoS 守卫）。根治（R4.31 单趟贪心
+    # 范式的延续）：① mid 扫描改 `re.search` C 层跳转到首个终止符（限当前
+    # marker 起 4096 字符窗口——声明结构是紧凑的，超窗即无声明语义，兼防
+    # DoS 上界）；② 值检查改 `_TERM_VAL.match` C 层锚定；③ `finditer` 单趟。
+    # 全部路径 O(n·窗口常数)=O(n)。
     for m in markers.finditer(scan):
         j = m.end()
         while j < len(scan) and scan[j].isspace():
             j += 1
-        # 收集到首个 `=:` 或 CI 括号为止的中间字符
-        k = j
-        while k < len(scan) and scan[k] not in "=:[(":
-            k += 1
+        tm = _TERM.search(scan, j, j + 4096)
+        if tm is None:
+            continue
+        k = tm.start()
         mid = scan[j:k]
         cats = [_ud.category(ch) for ch in mid]
         # R4.33（内部测试 E2E 误伤修复，族①fail-close 侧）：gap_cats 分支
@@ -165,18 +185,38 @@ def has_invisible_marker_gap(text: str) -> bool:
             # 知道 marker 种类：p 值域 [0,1]（`0.\d+`），n 值为整数/千分位
             # （`\d{2,6}` / `\d{1,3}(,\d{3})+`）。`p值=0,111`（p 声明 + n
             # 式千分位值）两种提取正则都不认 → 放行即隐身 fail-open → 拦 3。
+            # R4.35（盲检 A🔴4/5，族②误伤收口）：`[注3]`/`[5]` 脚注括号——
+            # 终止符 `[` 后是**非数字文本**（注3/注5），不是可解析声明值，
+            # 与 JSON value 同为「文本内容」场景；豁免须覆盖「终止符后以
+            # 字母/CJK/引号开头」的形态（此前只看 marker 前邻，脚注场景
+            # marker 前邻是空白 → 误拦）。
+            # R4.35（盲检 A🟠6/7，族③口径对齐）：`CI值 = [0.1,0.94]` /
+            # `p值 = 1.00` 是正字声明——提取白名单已支持 `CI[值]?`，值豁免
+            # 同步认 CI/负号（值形态判据与提取正则同一口径）。
             if mid.strip() == "值":
+                # R4.35（族③口径统一）：值格式判据从**终止符后整体**匹配
+                #（跳空白），与提取正则同一口径——`_TERM_VAL.match` 只锚定
+                # 首字符，`p值 = 1.00` 的 `1` 被锚吃掉后 tail=`.00` 会错判。
                 v = k + 1
                 while v < len(scan) and scan[v].isspace():
                     v += 1
                 tail = scan[v:]
-                _mk = m.group().lower()
-                if _mk == "p" and re.match(r"0\.\d+", tail):
+                vm = _TERM_VAL.match(scan, v)
+                # R4.35（盲检 A🔴4，族②误伤收口）：终止符后**无数字开头**
+                # （`[注3]` 脚注 / `小于 0.05` 文本）= 无声明值语境 → 放行；
+                # 有声明值形态（数字/符号/CI 括号接数字）才进入按声明种类
+                # 的格式校验。
+                if vm is None:
                     continue
-                if _mk == "n" and (re.match(r"\d{2,6}(?![\d.])", tail)
-                                   or re.match(r"\d{1,3}(?:,\d{3})+", tail)):
+                _mk = m.group().lower()
+                if _mk == "p" and re.match(r"[+-]?[01]\.\d+", tail):
+                    continue
+                if _mk == "n" and (re.match(r"[+-]?\d{2,6}(?![\d.])", tail)
+                                   or re.match(r"[+-]?\d{1,3}(?:,\d{3})+", tail)):
                     continue
                 if _mk in ("d′", "d'") and re.match(r"[+-]?\d{1,3}(?:\.\d+)?", tail):
+                    continue
+                if _mk == "ci" and re.match(r"[（(\[]?[+-]?[\d.]+\s*,\s*[+-]?[\d.]+\s*[\]）)}]", tail):
                     continue
                 return True
             # R4.34（盲检 A🔴2/🔴3，族②收口）：R4.33 的引号豁免与 Lo 词
@@ -186,19 +226,32 @@ def has_invisible_marker_gap(text: str) -> bool:
             # 总闸统一为「终止符后**无可解析声明值**」——`H5Nx…":"workflow":`
             # 的冒号后是 `WF1`（非数字，JSON 文本），豁免；`=0,111`/`[0.1,…`
             # 后是数字（可解析声明值），无论引号/词前缀一律拦。
-            v = k + 1
-            while v < len(scan) and scan[v].isspace():
-                v += 1
-            _has_decl_value = v < len(scan) and (scan[v].isdigit() or scan[v] in "+-")
+            vm = _TERM_VAL.match(scan, k + 1)
+            _has_decl_value = vm is not None
+            # R4.35（盲检 A🔴5，族②误伤收口）：`[5]`/`[注3]` 脚注括号——
+            # `_TERM_VAL` 只锚定首字符，`NA 抑制剂[5]` 的 `[5` 命中「数字开头」
+            # 被误判为 CI 声明值。区分：CI 声明值形态是「数,数]」（逗号分隔
+            # 两个数）；脚注是「单token]」（无逗号）。括号语境下追加完整
+            # 结构判定，非 `数,数]` 即脚注/文本 → 豁免。
+            if _has_decl_value and scan[k] in "[(（":
+                close = _TERM_RBRACKET.search(scan, k + 1, k + 4096)
+                seg = scan[k + 1:close.start()] if close else ""
+                if not re.match(r"^[+\-]?[\d.]+\s*,\s*[+\-]?[\d.]+$", seg.strip()):
+                    # R4.35（盲检 A🔴5b，族②误伤收口）：非 `数,数]` 的括号
+                    # （`[5]` 单数脚注 / `[注3]` 文本脚注）= 无声明值 → 豁免。
+                    _has_decl_value = False
+                    continue
             if _has_decl_value:
                 return True
             # 无声明值（终止符后非数字）：品系名（H5Nx）/JSON value（":" 后
-            # 是文本）场景的文本内容豁免——mid 是否含 Lo 不再作为豁免门槛
-            # （R4.34 首版误把品系名豁免关死），豁免统一由总闸+前邻上下文
-            # 决定；marker 前邻既非引号也非字母数字（行首/空白/标点开头）
-            # 且终止符后无数字 → 无声明结构的游离 gap，保守拦。
+            # 是文本）/**脚注括号**（"[注3]" 后是文本）场景的文本内容豁免——
+            # marker 前邻引号/字母数字（H5Nx、JSON 内 N、NP/NA 缩写）或
+            # 终止符后首字符非数字（脚注 `[注3]`、`[5]` 有效）→ 豁免；
+            # 行首/空白开头且终止符后无数字的游离 gap 保守拦。
             if m.start() > 0 and (scan[m.start() - 1] in "\"'"
                                   or scan[m.start() - 1].isalnum()):
+                continue
+            if k + 1 < len(scan) and not scan[k + 1].isdigit():
                 continue
             return True
         # R4.20（盲检 B🔴6）：ASCII 侧隔断 `pA=0.94` / `n_=94` 此前全灭。
@@ -236,14 +289,19 @@ def has_broken_key_pattern(text: str) -> bool:
         tail = text[m.end():m.end() + 12].lstrip()
         if not tail:
             continue
-        if tail[0].isdigit():
+        if tail[0].isdigit() or (tail[0] in "+-" and len(tail) > 1
+                                 and (tail[1].isdigit() or tail[1] == ".")):
             # R4.4（主代理对抗实证）：数字被**空白**拆成多段（n = 1 2 3）时，
             # \d{2,6} / 0\.\d+ 要求连续数字 → 全部失配 → checked=0 → PASS fail-open。
             # has_split_number 只管非空白隔断（[^\d\s]），放行空白，故此通道此前漏网。
             # 判据：标记后首个数字 token 紧跟「空白 + 数字」即判隔断。
             # 不误伤：n = 5（min_digits=2 有意跳过）、n = 30 例、p = 0.05 vs 0.01、
             # CI [0.1, 0.2]（逗号非空白，不匹配）。
-            if re.match(r"^\d{1,6}(?:\.\d+)?\s+\d", tail):
+            # R4.35（盲检 B🟠2，族③口径对齐）：`+-` 前缀是科学记法合法组成
+            # （`p = +0.94` / `D′ = -1.5`），提取正则认（PATTERNS dprime/ci
+            # 带 `[+-]?`）——标记后接「符号+数字」视同数字开头走同一拆段
+            # 判据，不再误报隔断。
+            if re.match(r"^[+-]?\d{1,6}(?:\.\d+)?\s+[+\-]?\d", tail):
                 return True
             continue  # 标记后紧跟完整数字 → 正常
         if m.group(0).rstrip().endswith(("(", "[", "（", "[", "{")):  # R4.13: CI 花括号
@@ -299,10 +357,13 @@ def _is_legal_number_token(tok: str) -> bool:
     R4.28（F7）：提为**模块级**单一事实源——此前是 prepare_numbers 内的局部闭包，
     既无法被外部复用，又与新增的「声明锚定跨度」判定需共用同一判据
     （两处各写一份 = R4.27 族③「实现口径漂移」的同类根因）。
+    R4.35（盲检 B🟠2，族③口径对齐）：`[+-]?` 前缀是科学记法合法组成
+    （提取正则 dprime/ci 本就带 `[+-]?`），此处不认即口径漂移 → 负值 CI
+    区间（`CI [-0.9, 0.94]`）被误判复合 token。收敛为同一口径。
     """
-    if re.fullmatch(r"\d+(?:\.\d+)?", tok):
+    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", tok):
         return True
-    if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", tok):
+    if re.fullmatch(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?", tok):
         return True
     return False
 
