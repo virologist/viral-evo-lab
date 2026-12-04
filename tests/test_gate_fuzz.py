@@ -2387,6 +2387,21 @@ def test_require_tag_gate() -> None:
         # 字母豁免不放开无字母伪装面：30_5 / 30,,5 / 30′5 仍拦 3。
         assert vr("n = 30_5\n", "pool.csv") == 3, "R4.33 30_5 复合 token 仍须拦"
         assert vr("n = 30,,5\n", "pool.csv") == 3, "R4.33 30,,5 复合 token 仍须拦"
+        # R4.34（盲检 A🔴1-4，族②豁免收口）：R4.33 豁免分支被伪造声明利用
+        # 的 4 个 fail-open——豁免总闸=「终止符后无可解析声明值」+「值」豁免
+        # 按声明种类判值格式 + 提取白名单 n/p[值]? 正常 checked。
+        (d / "pool3.csv").write_text("0.15\n0.25\n", encoding="utf-8")
+        def vr3(src):
+            (d / "a3.md").write_text(src, encoding="utf-8")
+            return subprocess.run([sys.executable, str(PKG / "scripts" / "verify_numbers.py"),
+                                   str(d / "a3.md"), "--sources", str(d / "pool3.csv"),
+                                   "--allow-md"], capture_output=True, text=True).returncode
+        assert vr3("CI ⬰[0.1, 0.94]\n") == 3, "R4.34 CI 括号隔断（伪造区间）须拦 3"
+        assert vr3('摘要"p量=0,111"引述。\n') == 3, "R4.34 引号内伪装声明须拦 3"
+        assert vr3("环比5p量=0,111异常。\n") == 3, "R4.34 数字前缀伪装须拦 3"
+        assert vr3("样本n值=999例伪造。\n") == 5, "R4.34 n值声明提取接住→池外 5（不得隐身 0）"
+        assert vr3("p值=0,111\n") == 3, "R4.34 p声明+非法千分位值须拦 3"
+        assert vr3("p值=0.94\n") == 5, "R4.34 p值声明提取接住→池外 5（正字不误报隔断）"
 
 
 def test_poll_hitlimit_and_manifest() -> None:

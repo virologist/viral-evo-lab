@@ -59,8 +59,14 @@ from _text_guard import (read_text_checked, has_split_number,  # noqa: E402
 # 分隔符 [=:]、CI 可选分隔符，且下方 _DECL_SPEC 的 full_re **直接复用同一对象**。
 PATTERNS = [
     ("pct",   re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d+)?)\s*%")),
-    ("n_eq",  re.compile(r"(?<![A-Za-z])n\s*[=:]\s*(\d{1,3}(?:,\d{3})+|\d{2,6})(?![A-Za-z\d.])", re.I)),
-    ("p_val", re.compile(r"(?<![A-Za-z])p\s*[=:]\s*(0\.\d+|\d\.\d+e-?\d+|\d\.\d+)(?![A-Za-z\d.])", re.I)),
+    # R4.34（盲检 A🔴4，族③口径对齐）：中文统计惯用语「n值/p值」纳入提取
+    # 白名单——R4.33 只在守卫层豁免「值」、提取侧不认 → `p值=0.9`（正字，
+    # 池外）与 `n值=999`（伪造，池外）都 checked=0 静默 PASS（豁免即隐身）。
+    # 根治：提取正则接受「值」紧邻后缀（`n[值]?=` / `p[值]?=`），声明被正常
+    # checked（池内 PASS / 池外 EXIT=5），守卫豁免不再构成隐身面；非惯用
+    # 汉字（量/次/号…）仍由 gap 隔断拦。
+    ("n_eq",  re.compile(r"(?<![A-Za-z])n\s*[值]?\s*[=:]\s*(\d{1,3}(?:,\d{3})+|\d{2,6})(?![A-Za-z\d.])", re.I)),
+    ("p_val", re.compile(r"(?<![A-Za-z])p\s*[值]?\s*[=:]\s*(0\.\d+|\d\.\d+e-?\d+|\d\.\d+)(?![A-Za-z\d.])", re.I)),
     ("dprime",re.compile(r"[dD][′']\s*[=:]\s*([+-]?\d{1,3}(?:\.\d+)?)")),
     ("ci",    re.compile(r"CI\s*(?:[=:]\s*)?[\[（({]\s*([+-]?\d{1,3}(?:\.\d+)?)\s*,\s*([+-]?\d{1,3}(?:\.\d+)?)\s*[\]）)}]", re.I)),
 ]
@@ -147,28 +153,52 @@ def has_invisible_marker_gap(text: str) -> bool:
         # gap 隔断；`p量=0.94`（伪造声明）仍拦，`p量 0.94`（无赋值符、
         # 主提取正则本就不识别）交由提取侧既有容差处理。ASCII 侧
         # `pA=0.94` 判据（下方专用分支）不受影响——其自带头尾判据。
-        if (mid and k < len(scan) and scan[k] in "=:"
+        # R4.34（盲检 A🔴1，族②收口）：R4.33 把终止符集收窄成 `=:`,
+        # CI 括号形态（`CI ⬰[0.1,0.94]`）失去唯一防线 → 伪造区间 checked=0
+        # 静默 PASS。恢复 `[(`——括号同样是 CI 声明的合法终止符。
+        if (mid and k < len(scan) and scan[k] in "=:(["
                 and any(cat in gap_cats for cat in cats)):
-            # R4.33 补充：「p 值 = 0.9」是中文统计惯用语（值 = value 的
-            # 标准译名，业务高频写法），与「p量=0.94」的伪装声明不同——
-            # 豁免单个汉字「值」紧邻赋值符的形态。其它汉字（量/次/号…）
-            # 紧邻赋值符仍判隔断（伪造声明面不放开）。
+            # R4.33 补充 + R4.34 口径对齐：「p 值 = 0.9」是中文统计惯用语，
+            # 提取白名单（n\s*[值]?\s*=/p\s*[值]?\s*=）已把该形态正常
+            # checked（池内 PASS/池外 5）。R4.34（盲检 A🟠1）：豁免收口为
+            # 「终止符后是**该声明种类可提取的合法值形态**」——豁免判断须
+            # 知道 marker 种类：p 值域 [0,1]（`0.\d+`），n 值为整数/千分位
+            # （`\d{2,6}` / `\d{1,3}(,\d{3})+`）。`p值=0,111`（p 声明 + n
+            # 式千分位值）两种提取正则都不认 → 放行即隐身 fail-open → 拦 3。
             if mid.strip() == "值":
-                continue
-            # R4.33 补充③：Lo（CJK）隔断要求 marker 独立成词（前邻非字母
-            # 数字）——`H5Nx`/`H5N1` 品系名内的 N 前邻数字 5（5Nx 不是声明
-            # 结构），JSON value `"…H5Nx糖基化…"` 同此豁免；伪造声明
-            # `p量=0.94` 的 marker 前是行首/空白/标点，仍拦。
-            if any(cat == "Lo" for cat in cats) and m.start() > 0 \
-                    and (scan[m.start() - 1].isalnum()):
-                continue
-            # R4.33 补充②：marker 前邻引号 = 位于 JSON 字符串（key 或 value）
-            # 内部——信封 `"deliverable_summary":"...H5Nx糖基化..."` 的 N/p/CI
-            # 是文本内容不是声明标记，其「终止符」实为下一个 JSON 结构冒号，
-            # 语义不构成声明隔断，豁免。伪造声明面不受影响：带引号的
-            # `"p量=0.94"` 是字面量，主提取正则本就不识别（无洗白面），
-            # 且伪造声明无需引号（R4.22 结论）。
-            if m.start() > 0 and scan[m.start() - 1] in "\"'":
+                v = k + 1
+                while v < len(scan) and scan[v].isspace():
+                    v += 1
+                tail = scan[v:]
+                _mk = m.group().lower()
+                if _mk == "p" and re.match(r"0\.\d+", tail):
+                    continue
+                if _mk == "n" and (re.match(r"\d{2,6}(?![\d.])", tail)
+                                   or re.match(r"\d{1,3}(?:,\d{3})+", tail)):
+                    continue
+                if _mk in ("d′", "d'") and re.match(r"[+-]?\d{1,3}(?:\.\d+)?", tail):
+                    continue
+                return True
+            # R4.34（盲检 A🔴2/🔴3，族②收口）：R4.33 的引号豁免与 Lo 词
+            # 边界豁免是无条件放行——`"p量=0,111"`（引号内伪装）、
+            # `环比5p量=0,111`（数字前缀伪装）被整体跳过隔断检测 → 伪造
+            # 声明隐身 checked=0 PASS。R4.34 补（盲检 A🔴 复测回归）：豁免
+            # 总闸统一为「终止符后**无可解析声明值**」——`H5Nx…":"workflow":`
+            # 的冒号后是 `WF1`（非数字，JSON 文本），豁免；`=0,111`/`[0.1,…`
+            # 后是数字（可解析声明值），无论引号/词前缀一律拦。
+            v = k + 1
+            while v < len(scan) and scan[v].isspace():
+                v += 1
+            _has_decl_value = v < len(scan) and (scan[v].isdigit() or scan[v] in "+-")
+            if _has_decl_value:
+                return True
+            # 无声明值（终止符后非数字）：品系名（H5Nx）/JSON value（":" 后
+            # 是文本）场景的文本内容豁免——mid 是否含 Lo 不再作为豁免门槛
+            # （R4.34 首版误把品系名豁免关死），豁免统一由总闸+前邻上下文
+            # 决定；marker 前邻既非引号也非字母数字（行首/空白/标点开头）
+            # 且终止符后无数字 → 无声明结构的游离 gap，保守拦。
+            if m.start() > 0 and (scan[m.start() - 1] in "\"'"
+                                  or scan[m.start() - 1].isalnum()):
                 continue
             return True
         # R4.20（盲检 B🔴6）：ASCII 侧隔断 `pA=0.94` / `n_=94` 此前全灭。
